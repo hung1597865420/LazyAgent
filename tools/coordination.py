@@ -118,6 +118,21 @@ def _connect(root: Path) -> sqlite3.Connection:
     return conn
 
 
+def _coordination_degraded(root: Path, workspace_id: str, exc: Exception, *, sessions: bool = False) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "status": "degraded",
+        "workspace_id": workspace_id,
+        "db": str(coordination_db_path(root)),
+        "error": f"{type(exc).__name__}: {exc}",
+        "hint": "Coordination DB is busy, usually because another MCP server/watch process is holding SQLite. Retry after the active tool finishes or restart stale agent sessions.",
+    }
+    if sessions:
+        payload.update({"stale_cleaned": 0, "sessions": []})
+    else:
+        payload.update({"stale_cleaned": 0, "sessions": [], "leases": [], "symbol_leases": [], "conflicts": [], "events": []})
+    return payload
+
+
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
@@ -519,16 +534,19 @@ def active_sessions(root: str | Path | None = None) -> dict[str, Any]:
         return {"status": "skipped", "reason": "coordination_disabled", "sessions": []}
     workspace_id = _workspace_id(root_path)
     now = _now()
-    with _connect(root_path) as conn:
-        stale = _cleanup_stale(conn, workspace_id, now)
-        rows = [
-            dict(row)
-            for row in conn.execute(
-                "SELECT session_id, agent_kind, profile, task_summary, status, heartbeat_at, pid FROM sessions WHERE workspace_id=? ORDER BY heartbeat_at DESC",
-                (workspace_id,),
-            )
-        ]
-        conn.commit()
+    try:
+        with _connect(root_path) as conn:
+            stale = _cleanup_stale(conn, workspace_id, now)
+            rows = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT session_id, agent_kind, profile, task_summary, status, heartbeat_at, pid FROM sessions WHERE workspace_id=? ORDER BY heartbeat_at DESC",
+                    (workspace_id,),
+                )
+            ]
+            conn.commit()
+    except sqlite3.OperationalError as exc:
+        return _coordination_degraded(root_path, workspace_id, exc, sessions=True)
     for row in rows:
         row["age_seconds"] = round(now - float(row.get("heartbeat_at") or 0), 2)
     return {"status": "completed", "workspace_id": workspace_id, "stale_cleaned": stale, "sessions": rows}
@@ -792,14 +810,17 @@ def coordination_status(root: str | Path | None = None, limit: int = 50) -> dict
         return {"status": "skipped", "reason": "coordination_disabled", "db": str(coordination_db_path(root_path)), "sessions": [], "leases": [], "conflicts": [], "events": []}
     workspace_id = _workspace_id(root_path)
     now = _now()
-    with _connect(root_path) as conn:
-        stale = _cleanup_stale(conn, workspace_id, now)
-        sessions = [dict(row) for row in conn.execute("SELECT session_id, agent_kind, profile, task_summary, status, heartbeat_at, worktree_root FROM sessions WHERE workspace_id=? ORDER BY heartbeat_at DESC", (workspace_id,))]
-        leases = [dict(row) for row in conn.execute("SELECT path, session_id, agent_kind, task_summary, risk, base_diff_hash, claimed_at, expires_at FROM file_leases WHERE workspace_id=? AND expires_at>? ORDER BY updated_at DESC", (workspace_id, now))]
-        symbol_leases = [dict(row) for row in conn.execute("SELECT path, symbol, session_id, agent_kind, expires_at FROM symbol_leases WHERE workspace_id=? AND expires_at>? ORDER BY updated_at DESC LIMIT ?", (workspace_id, now, max(1, min(int(limit or 50), 200))))]
-        conflicts = [dict(row) for row in conn.execute("SELECT event_id, path, severity, status, sessions_json, reason, created_at FROM conflict_events WHERE workspace_id=? ORDER BY created_at DESC LIMIT ?", (workspace_id, max(1, min(int(limit or 50), 200))))]
-        events = [dict(row) for row in conn.execute("SELECT event_type, session_id, path, created_at FROM coordination_events WHERE workspace_id=? ORDER BY created_at DESC LIMIT ?", (workspace_id, max(1, min(int(limit or 50), 200))))]
-        conn.commit()
+    try:
+        with _connect(root_path) as conn:
+            stale = _cleanup_stale(conn, workspace_id, now)
+            sessions = [dict(row) for row in conn.execute("SELECT session_id, agent_kind, profile, task_summary, status, heartbeat_at, worktree_root FROM sessions WHERE workspace_id=? ORDER BY heartbeat_at DESC", (workspace_id,))]
+            leases = [dict(row) for row in conn.execute("SELECT path, session_id, agent_kind, task_summary, risk, base_diff_hash, claimed_at, expires_at FROM file_leases WHERE workspace_id=? AND expires_at>? ORDER BY updated_at DESC", (workspace_id, now))]
+            symbol_leases = [dict(row) for row in conn.execute("SELECT path, symbol, session_id, agent_kind, expires_at FROM symbol_leases WHERE workspace_id=? AND expires_at>? ORDER BY updated_at DESC LIMIT ?", (workspace_id, now, max(1, min(int(limit or 50), 200))))]
+            conflicts = [dict(row) for row in conn.execute("SELECT event_id, path, severity, status, sessions_json, reason, created_at FROM conflict_events WHERE workspace_id=? ORDER BY created_at DESC LIMIT ?", (workspace_id, max(1, min(int(limit or 50), 200))))]
+            events = [dict(row) for row in conn.execute("SELECT event_type, session_id, path, created_at FROM coordination_events WHERE workspace_id=? ORDER BY created_at DESC LIMIT ?", (workspace_id, max(1, min(int(limit or 50), 200))))]
+            conn.commit()
+    except sqlite3.OperationalError as exc:
+        return _coordination_degraded(root_path, workspace_id, exc)
     for row in sessions:
         row["age_seconds"] = round(now - float(row.get("heartbeat_at") or 0), 2)
     for row in leases:
@@ -809,8 +830,8 @@ def coordination_status(root: str | Path | None = None, limit: int = 50) -> dict
     return {"status": "completed", "workspace_id": workspace_id, "db": str(coordination_db_path(root_path)), "stale_cleaned": stale, "sessions": sessions, "leases": leases, "symbol_leases": symbol_leases, "conflicts": conflicts, "events": events}
 
 
-def coordination_policy(profile: str | None = None) -> dict[str, Any]:
-    root = _workspace_root()
+def coordination_policy(profile: str | None = None, root: str | Path | None = None) -> dict[str, Any]:
+    root = _workspace_root(root)
     prof = (profile or _profile_snapshot(root).get("profile") or "off").lower()
     advisor_allowed = prof in {"review", "5", "heavy", "7", "max"}
     return {
@@ -841,7 +862,7 @@ def coordination_advisor(
     root: str | Path | None = None,
 ) -> dict[str, Any]:
     check = conflict_check(files=files, session_id=session_id, task=task, stage="advisor", root=root)
-    policy = coordination_policy()
+    policy = coordination_policy(root=root)
     has_conflict = bool(check.get("conflicts") or check.get("warnings"))
     if not has_conflict:
         return {

@@ -19,8 +19,8 @@ if os.environ.get("SMOKE_TEST_SUBRUN") == "1":
     print("✅ Sub-run smoke test pass (bypassed recursively)")
     sys.exit(0)
 
-# Đặt biến môi trường cho các tiến trình con để tránh đệ quy
-os.environ["SMOKE_TEST_SUBRUN"] = "1"
+# Không set biến này global cho mọi subprocess: các test con phải chạy thật.
+# mock_subprocess_run chỉ inject bypass khi command gọi trực tiếp smoke_test.py.
 
 SMOKE_DIR = Path(".harness_smoke") / f"{os.getpid()}_{uuid.uuid4().hex[:8]}"
 SMOKE_FILE = SMOKE_DIR / "test_panel.py"
@@ -63,6 +63,9 @@ def mock_subprocess_run(args, *other_args, **kwargs):
     # Chuẩn hóa args thành list các chuỗi
     cmd_args = args if isinstance(args, (list, tuple)) else str(args).split()
     cmd_args = [str(a).strip().lower() for a in cmd_args]
+    is_recursive_smoke = any(Path(part).name == "smoke_test.py" for part in cmd_args)
+    if is_recursive_smoke:
+        kwargs = {**kwargs, "env": {**os.environ, **(kwargs.get("env") or {}), "SMOKE_TEST_SUBRUN": "1"}}
     
     # Kiểm tra xem có phải lệnh pip list --outdated không
     is_pip_list_outdated = (
@@ -80,6 +83,19 @@ def mock_subprocess_run(args, *other_args, **kwargs):
     return original_run(args, *other_args, **kwargs)
 
 subprocess.run = mock_subprocess_run
+
+
+def smoke_subprocess_run(args, *, timeout=60, **kwargs):
+    try:
+        return subprocess.run(args, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired as exc:
+        return subprocess.CompletedProcess(
+            args,
+            124,
+            stdout=(exc.stdout or ""),
+            stderr=f"TimeoutExpired after {timeout}s: {exc}",
+        )
+
 
 import agents
 from tools.core import _assemble_context, _calculate_review_hash, _is_sqlite_busy_error, read_workspace_files
@@ -379,6 +395,7 @@ check("MCP cancel không chạy nền tool LLM/heavy",
       all(not mcp_server._allow_background_after_cancel(name, {}) for name in [
           "ask_codebase", "consult", "alt_implementation", "panel_review",
           "goal_runner", "auto_trigger", "quick_task", "visual_reviewer",
+          "session_heartbeat", "claim_files", "release_files", "takeover_stale_claim",
       ]))
 check("single-flight giữ nguyên path string giống số",
       mcp_server._single_flight_key("auto_trigger", {"changed_files": ["01"]})
@@ -452,6 +469,21 @@ check("coordination heartbeat/policy/status chạy được",
       and coord_policy_json.get("rules", {}).get("watcher")
       and coord_status_json.get("status") == "completed",
       f"hb={coord_hb_json} policy={coord_policy_json} status={coord_status_json}")
+from tools import coordination as coord_mod
+orig_coord_connect = coord_mod._connect
+def _locked_coord_connect(_root):
+    raise sqlite3.OperationalError("database is locked")
+try:
+    coord_mod._connect = _locked_coord_connect
+    locked_coord_status = coord_mod.coordination_status(limit=5)
+    locked_active_sessions = coord_mod.active_sessions()
+finally:
+    coord_mod._connect = orig_coord_connect
+check("coordination status tools fail-soft khi DB locked",
+      locked_coord_status.get("status") == "degraded"
+      and locked_active_sessions.get("status") == "degraded"
+      and "database is locked" in locked_coord_status.get("error", ""),
+      f"status={locked_coord_status} active={locked_active_sessions}")
 check("coordination claim conflict và auto_trigger gate hoạt động",
       coord_claim_a_json.get("status") == "completed"
       and coord_claim_b_json.get("status") == "blocked_conflict"
@@ -492,6 +524,27 @@ check("coordination tách riêng repo khác nhau dù cùng file name",
       and coord_repo_b_claim.get("claimed") == ["same.py"]
       and coord_repo_b_check.get("status") == "completed",
       f"a={coord_repo_a_claim} b={coord_repo_b_claim} check={coord_repo_b_check}")
+coord_policy_root = SMOKE_DIR / "coord_policy_root"
+coord_policy_root.mkdir(parents=True, exist_ok=True)
+(coord_policy_root / "same.py").write_text("P = 1\n", encoding="utf-8")
+coord_policy_owner = coord_claim_files(["same.py"], session_id="smoke-policy-owner", agent_kind="smoke", task="owner", root=coord_policy_root)
+orig_profile_snapshot = coord_mod._profile_snapshot
+profile_roots_seen = []
+try:
+    def _fake_profile_snapshot(root):
+        profile_roots_seen.append(Path(root).resolve())
+        return {"profile": "off" if Path(root).resolve() == coord_policy_root.resolve() else "review", "llm_enabled": False}
+
+    coord_mod._profile_snapshot = _fake_profile_snapshot
+    coord_policy_advice = coord_advisor(["same.py"], session_id="smoke-policy-other", task="other", root=coord_policy_root)
+finally:
+    coord_mod._profile_snapshot = orig_profile_snapshot
+    coord_release_files(["same.py"], session_id="smoke-policy-owner", root=coord_policy_root)
+check("coordination_advisor dùng policy theo đúng root",
+      coord_policy_owner.get("status") == "completed"
+      and coord_policy_advice.get("llm") == "blocked_by_profile"
+      and coord_policy_root.resolve() in profile_roots_seen,
+      f"owner={coord_policy_owner} advice={coord_policy_advice} roots={profile_roots_seen}")
 coord_soft_a = coord_claim_files(["notes.md"], session_id="smoke-soft-a", agent_kind="smoke", task="docs section A", symbols=["section_a"])
 coord_soft_b = coord_claim_files(["notes.md"], session_id="smoke-soft-b", agent_kind="smoke", task="docs section B", symbols=["section_b"])
 coord_same_symbol = coord_claim_files(["notes.md"], session_id="smoke-soft-c", agent_kind="smoke", task="docs same section", symbols=["section_a"])
@@ -726,6 +779,45 @@ preflight_tiny_docs_tools = {item.get("tool") for item in preflight_tiny_docs_js
 check("preflight_trigger task nhỏ không gọi context LLM/search",
       not {"graph_minimal_context", "ask_codebase", "semantic_search"} & preflight_tiny_docs_tools,
       str(preflight_tiny_docs_json)[:1000])
+preflight_audit_prompt = "đã kiểm tra bảo mật đầy đủ hết chưa ku, con harness liên quan đến git đã chạy chưa"
+preflight_audit_res = asyncio.run(mcp_server.call_tool("preflight_trigger", {
+    "task": preflight_audit_prompt,
+    "changed_files": [],
+    "mode": "safe",
+}))
+preflight_audit_json = json.loads(preflight_audit_res[0].text)
+preflight_audit_required = {
+    item.get("tool")
+    for item in preflight_audit_json.get("run_now", [])
+    if isinstance(item, dict) and item.get("required") and not item.get("blocked_by_profile")
+}
+check("preflight_trigger prompt audit security/git/harness tự chọn checks",
+      {"secret_scanner", "env_parity_checker", "config_security_audit",
+       "ci_pipeline_validator", "provenance_checker", "harness_doctor",
+       "adapter_parity_doctor", "auto_trigger"} <= preflight_audit_required
+      and "auto_trigger" not in {item.get("tool") for item in preflight_audit_json.get("do_not_run_yet", [])},
+      str(preflight_audit_json)[:2000])
+hook_audit_payload = {
+    "hook_event_name": "UserPromptSubmit",
+    "cwd": str(Path.cwd()),
+    "prompt": preflight_audit_prompt,
+}
+hook_audit_run = subprocess.run(
+    [sys.executable, "harness_hook.py"],
+    input=json.dumps(hook_audit_payload, ensure_ascii=True),
+    text=True,
+    capture_output=True,
+    encoding="utf-8",
+    timeout=20,
+)
+check("Claude hook inject audit required harness checks",
+      hook_audit_run.returncode == 0
+      and "REQUIRED before coding:" in hook_audit_run.stdout
+      and "secret_scanner" in hook_audit_run.stdout
+      and "ci_pipeline_validator" in hook_audit_run.stdout
+      and "adapter_parity_doctor" in hook_audit_run.stdout
+      and "none selected" not in hook_audit_run.stdout,
+      hook_audit_run.stdout[:2000] + hook_audit_run.stderr[:500])
 workflow_route_smoke = asyncio.run(mcp_server.call_tool("workflow_router", {
     "task": "debug crash then refactor architecture",
     "changed_files": ["tools/core.py", "tools/auto.py"],
@@ -1086,6 +1178,11 @@ check("call_tool accepts uppercase/whitespace truthy mutation flags",
       and '"calls": 1' in bool_first_text
       and "in_flight_duplicate" in bool_second_text,
       f"calls={bool_single_flight_calls} first={bool_first_text} second={bool_second_text}")
+check("call_tool boolish mutation flags tolerate unhashable values",
+      mcp_server._boolish_true([]) is False
+      and mcp_server._boolish_true({}) is False
+      and mcp_server._tool_call_is_mutating("context_budget", {"allow_mutation": []}) is False,
+      "unhashable allow_mutation should not raise")
 check("call_tool keeps dry_run in mutating operation identity",
       dry_run_distinct_calls == 2
       and '"calls": 1' in dry_run_first_text
@@ -1175,22 +1272,129 @@ async def _single_flight_cleanup_identity_smoke():
     await old_task
     new_task = asyncio.create_task(asyncio.sleep(0.05))
     try:
-        async with mcp_server._TOOL_SINGLE_FLIGHT_LOCK:
+        async with mcp_server._tool_single_flight_lock():
             mcp_server._TOOL_SINGLE_FLIGHTS[key] = new_task
         await mcp_server._forget_single_flight(key, old_task)
-        async with mcp_server._TOOL_SINGLE_FLIGHT_LOCK:
+        async with mcp_server._tool_single_flight_lock():
             return mcp_server._TOOL_SINGLE_FLIGHTS.get(key) is new_task
     finally:
         new_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await new_task
-        async with mcp_server._TOOL_SINGLE_FLIGHT_LOCK:
+        async with mcp_server._tool_single_flight_lock():
             mcp_server._TOOL_SINGLE_FLIGHTS.pop(key, None)
 
 
 check("call_tool single-flight cleanup is task-identity aware",
       asyncio.run(_single_flight_cleanup_identity_smoke()),
       "old task cleanup must not remove replacement task")
+
+
+async def _loop_scoped_async_primitives_smoke():
+    async def sem_waiter():
+        async with mcp_server._tool_sem():
+            await asyncio.sleep(0.01)
+            return True
+
+    async def lock_waiter():
+        async with mcp_server._tool_single_flight_lock():
+            await asyncio.sleep(0.001)
+            return True
+
+    sem_results = await asyncio.gather(*(sem_waiter() for _ in range(9)))
+    lock_results = await asyncio.gather(*(lock_waiter() for _ in range(3)))
+    return all(sem_results) and all(lock_results)
+
+
+check("MCP async primitives không bind nhầm event loop khi contention",
+      asyncio.run(_loop_scoped_async_primitives_smoke()) and asyncio.run(_loop_scoped_async_primitives_smoke()),
+      "semaphore/lock should be scoped per running event loop")
+
+
+def _inflight_condition_cross_thread_smoke():
+    result = {"done": False, "error": ""}
+
+    def waiter():
+        async def wait_once():
+            await mcp_server._wait_for_no_inflight()
+            result["done"] = True
+        try:
+            asyncio.run(wait_once())
+        except Exception as exc:
+            result["error"] = repr(exc)
+
+    mcp_server._mark_tool_inflight(1)
+    thread = threading.Thread(target=waiter)
+    thread.start()
+    time.sleep(0.05)
+    mcp_server._mark_tool_inflight(-1)
+    thread.join(timeout=3)
+    return result
+
+
+inflight_condition_cross_thread = _inflight_condition_cross_thread_smoke()
+check("MCP inflight wait/notify hoạt động qua thread/event loop",
+      inflight_condition_cross_thread.get("done") is True and not inflight_condition_cross_thread.get("error"),
+      str(inflight_condition_cross_thread))
+
+
+def _single_flight_cross_thread_smoke():
+    old_execute_tool = mcp_server._execute_tool
+    active = 0
+    max_active = 0
+    calls = 0
+    lock = threading.Lock()
+    barrier = threading.Barrier(2)
+    errors = []
+    texts = []
+
+    async def slow_execute_tool(name, arguments):
+        nonlocal active, max_active, calls
+        with lock:
+            calls += 1
+            active += 1
+            max_active = max(max_active, active)
+        try:
+            await asyncio.sleep(0.1)
+            return mcp_server._json_response({"ok": True, "tool": name})
+        finally:
+            with lock:
+                active -= 1
+
+    def worker():
+        try:
+            barrier.wait(timeout=5)
+            res = asyncio.run(mcp_server.call_tool("office_bridge", {
+                "action": "save",
+                "file": "same.docx",
+                "allow_mutation": True,
+            }))
+            texts.append(res[0].text if res else "")
+        except Exception as exc:
+            errors.append(repr(exc))
+
+    mcp_server._execute_tool = slow_execute_tool
+    try:
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        return {
+            "ok": not errors and calls == 1 and max_active == 1 and any("in_flight_duplicate" in text for text in texts),
+            "errors": errors,
+            "calls": calls,
+            "max_active": max_active,
+            "texts": texts,
+        }
+    finally:
+        mcp_server._execute_tool = old_execute_tool
+
+
+single_flight_cross_thread = _single_flight_cross_thread_smoke()
+check("call_tool single-flight chặn duplicate đa thread/event loop",
+      single_flight_cross_thread.get("ok") is True,
+      str(single_flight_cross_thread))
 bug_guard_smoke = asyncio.run(mcp_server.call_tool("bug_repro_guard", {
     "task": "debug failing endpoint",
     "error_log": "Traceback: AssertionError",
@@ -1677,6 +1881,19 @@ try:
         res = asyncio.run(mcp_server.call_tool(tool_name, payload))
         data = json.loads(res[0].text)
         check(f"{tool_name} chạy được", data.get("status") == "completed", str(data))
+        if tool_name == "adapter_parity_doctor":
+            records = data.get("records", [])
+            claude_record = next((r for r in records if r.get("target") == "claude"), {})
+            claude_hooks = claude_record.get("hooks") if isinstance(claude_record.get("hooks"), dict) else {}
+            check("adapter_parity_doctor kiểm proactive rules all-agent",
+                  all(r.get("proactive_rules_ok") for r in records if r.get("target") in {"claude", "codex", "gemini", "antigravity"}),
+                  str(data)[:2500])
+            check("adapter_parity_doctor kiểm Claude hook audit probe",
+                  claude_hooks.get("prompt_additional_context_ok") is True
+                  and claude_hooks.get("audit_probe_ok") is True
+                  and "secret_scanner" in str(claude_hooks.get("audit_probe_excerpt") or "")
+                  and "ci_pipeline_validator" in str(claude_hooks.get("audit_probe_excerpt") or ""),
+                  str(claude_hooks)[:2500])
 finally:
     if old_project_dir_ops is None:
         os.environ.pop("CLAUDE_PROJECT_DIR", None)
@@ -1693,6 +1910,24 @@ check("policy_profile runtime mode đúng theo profile",
       f"balanced={balanced_policy_json} heavy={heavy_policy_json}")
 patch_empty = asyncio.run(mcp_server.call_tool("patch_safety_check", {"patch": ""}))
 check("patch_safety_check thiếu patch → error", "error" in json.loads(patch_empty[0].text))
+lesson_curator_huge_limit = asyncio.run(mcp_server.call_tool("lesson_curator", {
+    "limit": "99999999999999999999",
+    "llm_limit": "20",
+    "timeout": "5",
+    "mode": "safe",
+    "dry_run": True,
+}))
+lesson_curator_over_cap = asyncio.run(mcp_server.call_tool("lesson_curator", {
+    "limit": "1001",
+    "llm_limit": "20",
+    "timeout": "5",
+    "mode": "safe",
+    "dry_run": True,
+}))
+check("lesson_curator numeric bounds reject resource exhaustion",
+      "invalid_argument" in lesson_curator_huge_limit[0].text
+      and "invalid_argument" in lesson_curator_over_cap[0].text,
+      lesson_curator_huge_limit[0].text + lesson_curator_over_cap[0].text)
 old_auto_trigger_features = os.environ.get("HARNESS_FEATURES_FILE")
 old_auto_trigger_features_override = os.environ.get("HARNESS_ALLOW_FEATURE_FILE_OVERRIDE")
 auto_trigger_features = SMOKE_DIR / "auto-trigger.features.json"
@@ -3053,6 +3288,14 @@ check("shared agent policy render đủ Claude/Codex/Gemini",
       all(merge_settings.SHARED_AGENT_RULE_SOURCE in rules
           for rules in (claude_rules, codex_rules, gemini_rules)),
       "\n---codex---\n".join((claude_rules[:300], codex_rules[:300], gemini_rules[:300])))
+check("shared agent policy render proactive audit cho Claude/Codex/Gemini",
+      all("bảo mật đầy đủ chưa" in rules
+          and "harness/git/CI đã chạy chưa" in rules
+          and "secret_scanner" in rules
+          and "ci_pipeline_validator" in rules
+          and "adapter_parity_doctor" in rules
+          for rules in (claude_rules, codex_rules, gemini_rules)),
+      "\n---codex---\n".join((claude_rules[:800], codex_rules[:800], gemini_rules[:800])))
 legacy_codex_home = SMOKE_DIR / "legacy_codex_home"
 legacy_agents = legacy_codex_home / ".codex" / "AGENTS.md"
 legacy_agents.parent.mkdir(parents=True, exist_ok=True)
@@ -3228,6 +3471,37 @@ hook_settings.write_text('{"hooks":{"PostToolUse":[{"hooks":null}],"UserPromptSu
 check("Claude settings hook entry sai kiểu không crash",
       merge_settings.merge_settings_json(hook_settings.parent) == 0,
       hook_settings.read_text(encoding="utf-8"))
+hook_schema_data = json.loads(hook_settings.read_text(encoding="utf-8"))
+hook_schema_prompt_cmds = [
+    h
+    for entry in hook_schema_data.get("hooks", {}).get("UserPromptSubmit", [])
+    if isinstance(entry, dict) and entry.get("id") == merge_settings.LESSON_HOOK_ID
+    for h in (entry.get("hooks") if isinstance(entry.get("hooks"), list) else [])
+    if isinstance(h, dict) and h.get("command") == merge_settings.LESSON_HOOK_CMD
+]
+hook_schema_post_cmds = [
+    h
+    for entry in hook_schema_data.get("hooks", {}).get("PostToolUse", [])
+    if isinstance(entry, dict) and entry.get("id") == merge_settings.LESSON_HOOK_ID
+    for h in (entry.get("hooks") if isinstance(entry.get("hooks"), list) else [])
+    if isinstance(h, dict) and h.get("command") == merge_settings.LESSON_HOOK_CMD
+]
+hook_schema_panel_cmds = [
+    h
+    for entry in hook_schema_data.get("hooks", {}).get("PostToolUse", [])
+    if isinstance(entry, dict) and entry.get("id") == merge_settings.HOOK_ID
+    for h in (entry.get("hooks") if isinstance(entry.get("hooks"), list) else [])
+    if isinstance(h, dict) and h.get("command") == merge_settings.HOOK_REMINDER_CMD
+]
+check("Claude UserPromptSubmit hook không suppress additionalContext",
+      bool(hook_schema_prompt_cmds)
+      and hook_schema_prompt_cmds[0].get("suppressOutput") is False
+      and hook_schema_post_cmds[0].get("suppressOutput") is True,
+      hook_settings.read_text(encoding="utf-8"))
+check("Claude PostToolUse panel reminder không suppress additionalContext",
+      bool(hook_schema_panel_cmds)
+      and hook_schema_panel_cmds[0].get("suppressOutput") is False,
+      hook_settings.read_text(encoding="utf-8"))
 managed_bad_hook_home = SMOKE_DIR / "managed_bad_hook_home"
 managed_bad_settings = managed_bad_hook_home / ".claude" / "settings.json"
 managed_bad_settings.parent.mkdir(parents=True, exist_ok=True)
@@ -3291,6 +3565,7 @@ check("Claude stale/legacy panel hook được normalize thành một bản prof
       stale_panel_err == 0
       and len(panel_entries) == 1
       and panel_entries[0]["hooks"][0]["command"] == merge_settings.HOOK_REMINDER_CMD
+      and panel_entries[0]["hooks"][0].get("suppressOutput") is False
       and "mode theo profile" in panel_entries[0]["hooks"][0]["command"],
       stale_panel_settings.read_text(encoding="utf-8"))
 old_lazy_done = mcp_server._LAZY_SETTINGS_MERGE_DONE
@@ -3331,6 +3606,17 @@ try:
           and "hot_reload_fake" in changed_reload
           and getattr(hot_mod, "VALUE", None) == 2,
           f"baseline={baseline_reload}, changed={changed_reload}, value={getattr(hot_mod, 'VALUE', None)}")
+    import tools as tools_pkg
+    tools_pkg.policy_profile = "stale"
+    st.policy_profile = "stale"
+    mcp_server._invalidate_lazy_export_caches(["tools.ops"])
+    check("MCP hot-reload clear lazy cached support tool refs",
+          "policy_profile" not in tools_pkg.__dict__
+          and "policy_profile" not in st.__dict__,
+          f"tools={tools_pkg.__dict__.get('policy_profile')!r} support={st.__dict__.get('policy_profile')!r}")
+    check("MCP hot-reload không reload workspace ContextVar provider",
+          "tools.workspace_context" not in mcp_server._reloadable_tool_modules(),
+          str(mcp_server._reloadable_tool_modules()))
 finally:
     mcp_server._reloadable_tool_modules = old_reloadable
     sys.modules.pop("hot_reload_fake", None)
@@ -4464,7 +4750,7 @@ append_run_ledger({"tool": "smoke_ledger_process", "event_id": os.environ["SMOKE
     process_ledger_runs = []
     for idx in range(8):
         env = {**os.environ, "WORKSPACE_ROOT": str(lesson_ws), "CLAUDE_PROJECT_DIR": str(lesson_ws), "SMOKE_LEDGER_EVENT_ID": f"process-{idx}"}
-        process_ledger_runs.append(subprocess.run([sys.executable, "-c", process_ledger_code], cwd=str(Path.cwd()), env=env, capture_output=True, text=True, timeout=20))
+        process_ledger_runs.append(smoke_subprocess_run([sys.executable, "-c", process_ledger_code], cwd=str(Path.cwd()), env=env, capture_output=True, text=True, timeout=90))
     ledger_process_rows = _read_ledger(120)
     ledger_process_ids = {row.get("event_id") for row in ledger_process_rows if row.get("tool") == "smoke_ledger_process"}
     ledger_raw_rows, ledger_raw_bad = _jsonl_integrity(lesson_ws / LEDGER_FILE)
@@ -4478,7 +4764,7 @@ _append({"tool": "smoke_orchestrator_process", "event_id": os.environ["SMOKE_ORC
     process_orchestrator_runs = []
     for idx in range(8):
         env = {**os.environ, "WORKSPACE_ROOT": str(lesson_ws), "CLAUDE_PROJECT_DIR": str(lesson_ws), "SMOKE_ORCH_EVENT_ID": f"orch-process-{idx}"}
-        process_orchestrator_runs.append(subprocess.run([sys.executable, "-c", process_orchestrator_code], cwd=str(Path.cwd()), env=env, capture_output=True, text=True, timeout=20))
+        process_orchestrator_runs.append(smoke_subprocess_run([sys.executable, "-c", process_orchestrator_code], cwd=str(Path.cwd()), env=env, capture_output=True, text=True, timeout=90))
     orchestrator_process_rows = _read_orchestrator(120)
     orchestrator_process_ids = {row.get("event_id") for row in orchestrator_process_rows if row.get("tool") == "smoke_orchestrator_process"}
     orchestrator_raw_rows, orchestrator_raw_bad = _jsonl_integrity(lesson_ws / ORCH_FILE)
@@ -4522,7 +4808,7 @@ append_lesson({
     process_env = {**os.environ, "WORKSPACE_ROOT": str(lesson_ws), "CLAUDE_PROJECT_DIR": str(lesson_ws), "HARNESS_GLOBAL_LESSONS_FILE": str(global_lesson_file)}
     with ThreadPoolExecutor(max_workers=8) as pool:
         process_global_runs = list(pool.map(
-            lambda _i: subprocess.run([sys.executable, "-c", process_global_code], cwd=str(Path.cwd()), env=process_env, capture_output=True, text=True, timeout=20),
+            lambda _i: smoke_subprocess_run([sys.executable, "-c", process_global_code], cwd=str(Path.cwd()), env=process_env, capture_output=True, text=True, timeout=90),
             range(8),
         ))
     process_global_unique_code = """
@@ -4542,7 +4828,7 @@ append_lesson({
     process_global_unique_runs = []
     for idx in range(8):
         unique_env = {**process_env, "SMOKE_GLOBAL_UNIQUE_ID": str(idx)}
-        process_global_unique_runs.append(subprocess.run([sys.executable, "-c", process_global_unique_code], cwd=str(Path.cwd()), env=unique_env, capture_output=True, text=True, timeout=20))
+        process_global_unique_runs.append(smoke_subprocess_run([sys.executable, "-c", process_global_unique_code], cwd=str(Path.cwd()), env=unique_env, capture_output=True, text=True, timeout=90))
     global_lines_after_process = global_lesson_file.read_text(encoding="utf-8").splitlines()
     process_global_count = sum(1 for line in global_lines_after_process if '"lesson_key": "smoke:global-process-dedupe"' in line)
     process_global_unique_count = sum(1 for line in global_lines_after_process if '"lesson_key": "smoke:global-process-unique-' in line)

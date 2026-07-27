@@ -703,18 +703,67 @@ def _hook_commands(settings: dict[str, Any], event: str) -> list[str]:
     return commands
 
 
+def _hook_specs(settings: dict[str, Any], event: str) -> list[dict[str, Any]]:
+    hooks = settings.get("hooks") if isinstance(settings.get("hooks"), dict) else {}
+    entries = hooks.get(event) if isinstance(hooks.get(event), list) else []
+    specs: list[dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        for hook in entry.get("hooks", []):
+            if isinstance(hook, dict) and isinstance(hook.get("command"), str):
+                specs.append(hook)
+    return specs
+
+
+PROACTIVE_AUDIT_PROMPT = "đã kiểm tra bảo mật đầy đủ hết chưa, harness/git/CI đã chạy chưa"
+PROACTIVE_RULE_MARKERS = (
+    "đã kiểm tra chưa",
+    "bảo mật đầy đủ chưa",
+    "harness/git/CI đã chạy chưa",
+    "secret_scanner",
+    "ci_pipeline_validator",
+    "adapter_parity_doctor",
+)
+PROACTIVE_AUDIT_REQUIRED_TOOLS = {
+    "secret_scanner",
+    "env_parity_checker",
+    "config_security_audit",
+    "ci_pipeline_validator",
+    "provenance_checker",
+    "harness_doctor",
+    "adapter_parity_doctor",
+    "auto_trigger",
+}
+
+
 def _claude_hook_status(home: Path) -> dict[str, Any]:
     settings_path = home / ".claude" / "settings.json"
     settings = _read_json_safe(settings_path)
     prompt_commands = _hook_commands(settings, "UserPromptSubmit")
+    prompt_specs = _hook_specs(settings, "UserPromptSubmit")
     post_commands = _hook_commands(settings, "PostToolUse")
     expected_hook = str(HARNESS_ROOT / "harness_hook.py").replace("\\", "/")
     prompt_ok = any("harness_hook.py" in cmd and expected_hook in cmd.replace("\\", "/") for cmd in prompt_commands)
+    prompt_unsuppressed_ok = any(
+        "harness_hook.py" in str(spec.get("command") or "")
+        and expected_hook in str(spec.get("command") or "").replace("\\", "/")
+        and spec.get("suppressOutput") is False
+        for spec in prompt_specs
+    )
     post_lesson_ok = any("harness_hook.py" in cmd and expected_hook in cmd.replace("\\", "/") for cmd in post_commands)
     post_profile_ok = any("runtime profile" in cmd.lower() and "mode theo profile" in cmd.lower() for cmd in post_commands)
+    post_reminder_unsuppressed_ok = any(
+        "runtime profile" in str(spec.get("command") or "").lower()
+        and "mode theo profile" in str(spec.get("command") or "").lower()
+        and spec.get("suppressOutput") is False
+        for spec in _hook_specs(settings, "PostToolUse")
+    )
     active_profile = "unknown"
     context_probe_ok = False
     context_probe_excerpt = ""
+    audit_probe_ok = False
+    audit_probe_excerpt = ""
     try:
         from runtime_flags import load_feature_flags
         import harness_hook
@@ -724,27 +773,46 @@ def _claude_hook_status(home: Path) -> dict[str, Any]:
         context_probe = harness_hook._runtime_profile_context(HARNESS_ROOT)
         context_probe_ok = f"profile: {active_profile}" in context_probe and "Profile in harness.features.json wins" in context_probe
         context_probe_excerpt = context_probe[:600]
+        audit_context, audit_preflight = harness_hook._summarize_preflight(HARNESS_ROOT, PROACTIVE_AUDIT_PROMPT)
+        required_tools = {
+            str(item.get("tool"))
+            for item in audit_preflight.get("run_now", [])
+            if isinstance(item, dict) and item.get("required") and not item.get("blocked_by_profile")
+        }
+        audit_probe_ok = PROACTIVE_AUDIT_REQUIRED_TOOLS <= required_tools and "none selected" not in audit_context
+        audit_probe_excerpt = audit_context[:900]
     except Exception as exc:
         context_probe_excerpt = f"{type(exc).__name__}: {exc}"
+        audit_probe_excerpt = f"{type(exc).__name__}: {exc}"
     issues = []
     if not settings_path.exists():
         issues.append("Claude settings.json missing; prompt profile hook cannot run")
     if not prompt_ok:
         issues.append("Claude UserPromptSubmit hook missing/stale; profile snapshot may not be injected")
+    if not prompt_unsuppressed_ok:
+        issues.append("Claude UserPromptSubmit hook suppresses output; additionalContext may be hidden from Claude")
     if not post_lesson_ok:
         issues.append("Claude PostToolUse harness_hook missing/stale; edit profile reminder/lesson hook may not run")
     if not post_profile_ok:
         issues.append("Claude PostToolUse reminder missing profile-aware wording")
+    if not post_reminder_unsuppressed_ok:
+        issues.append("Claude PostToolUse panel reminder suppresses output; post-edit auto_trigger reminder may be hidden from Claude")
     if not context_probe_ok:
         issues.append("Claude profile hook context probe failed; runtime profile may not be visible to hooks")
+    if not audit_probe_ok:
+        issues.append("Claude audit/status prompt probe failed; proactive harness checks may not be injected")
     return {
         "settings_file": _display_path(str(settings_path)),
         "active_profile": active_profile,
         "prompt_profile_hook_ok": prompt_ok,
+        "prompt_additional_context_ok": prompt_unsuppressed_ok,
         "post_edit_hook_ok": post_lesson_ok,
         "post_edit_profile_reminder_ok": post_profile_ok,
+        "post_edit_profile_reminder_visible_ok": post_reminder_unsuppressed_ok,
         "context_probe_ok": context_probe_ok,
         "context_probe_excerpt": context_probe_excerpt,
+        "audit_probe_ok": audit_probe_ok,
+        "audit_probe_excerpt": audit_probe_excerpt,
         "python": _display_path(sys.executable),
         "issues": issues,
     }
@@ -754,6 +822,7 @@ def _adapter_record(target: str, rules_path: Path, markers: list[str], mcp_harne
     text = _read_text_safe(rules_path)
     server = _agent_harness_server(mcp_harness)
     rule_ok = rules_path.exists() and all(marker in text for marker in markers)
+    proactive_rules_ok = rules_path.exists() and all(marker in text for marker in PROACTIVE_RULE_MARKERS)
     server_values = []
     if server:
         server_values.extend([str(server.get("command") or ""), str(server.get("url") or "")])
@@ -764,6 +833,8 @@ def _adapter_record(target: str, rules_path: Path, markers: list[str], mcp_harne
         issues.append("rules file missing")
     elif not rule_ok:
         issues.append("rules marker/profile policy missing or stale")
+    elif not proactive_rules_ok:
+        issues.append("proactive audit/status rule missing or stale; agent may wait for explicit harness reminders")
     if not server:
         issues.append("agent-harness MCP server missing")
     elif not mcp_ok:
@@ -775,6 +846,7 @@ def _adapter_record(target: str, rules_path: Path, markers: list[str], mcp_harne
         "target": target,
         "rules_file": _display_path(str(rules_path)),
         "rules_ok": rule_ok,
+        "proactive_rules_ok": proactive_rules_ok,
         "mcp_ok": mcp_ok,
         "hooks": hook_status,
         "server": _redact_value(server or {}),

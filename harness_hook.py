@@ -42,14 +42,13 @@ def _payload() -> dict:
 
 
 def _project_dir(payload: dict) -> Path:
-    candidates = (
-        payload.get("cwd")
-        or "",
+    candidates = [
+        payload.get("cwd") or "",
         os.getenv("HARNESS_ACTIVE_WORKSPACE") or "",
         os.getenv("WORKSPACE_ROOT") or "",
         os.getenv("CLAUDE_PROJECT_DIR") or "",
         os.getcwd(),
-    )
+    ]
     for root in candidates:
         if not str(root or "").strip():
             continue
@@ -203,7 +202,7 @@ def _summarize_preflight(root: Path, prompt: str) -> tuple[str, dict]:
         lines.append("- Blocked by current profile:")
         for item in blocked[:5]:
             lines.append(f"  - {item.get('tool')}: {item.get('reason')}")
-    if any(name in {"ba_discovery", "market_research_advisor", "spec_first", "wayfinder"} for name in route_names):
+    if any(name in {"ba_discovery", "market_research_advisor", "spec_first"} for name in route_names):
         lines.append("- BA/Spec note: use the workflow route steps as the BA checklist before implementation; do not wait for auto_trigger to discover this after code.")
     lines.append("- Forbidden phase mix-up: auto_trigger is post-edit/final only; it must not replace this pre-code lifecycle.")
     return "\n".join(lines), preflight

@@ -20,6 +20,7 @@ import sys
 import threading
 import ctypes
 import time
+import weakref
 from pathlib import Path
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
@@ -42,19 +43,71 @@ app = Server("agent-harness")
 
 # Registry giữ background tasks tránh GC + cho phép harvest khi cancel
 _background_tasks: set[asyncio.Task] = set()
-# Giới hạn đồng thời để tránh 9Router rate-limit khi spam cancel
-_TOOL_SEM = asyncio.Semaphore(8)
 _LAZY_SETTINGS_MERGE_DONE = False
-_HOT_RELOAD_LOCK = asyncio.Lock()
-_TOOL_INFLIGHT_COND = asyncio.Condition()
 _TOOL_INFLIGHT = 0
 _TOOL_CALL_DEPTH = contextvars.ContextVar("harness_tool_call_depth", default=0)
 _HOT_RELOAD_SIGNATURES: dict[str, tuple[float, int, str]] = {}
-_TOOL_SINGLE_FLIGHT_LOCK = asyncio.Lock()
 _TOOL_SINGLE_FLIGHTS: dict[str, asyncio.Task] = {}
 _TOOL_SINGLE_FLIGHT_RESULTS: dict[str, tuple[float, list[types.TextContent]]] = {}
 _TOOL_SINGLE_FLIGHT_REPLAY_KEYS: set[str] = set()
 _TOOL_SINGLE_FLIGHT_REPLAY_SECONDS = 60.0
+_ASYNC_PRIMITIVES_LOCK = threading.Lock()
+_TOOL_SINGLE_FLIGHT_THREAD_LOCK = threading.RLock()
+_TOOL_INFLIGHT_THREAD_COND = threading.Condition()
+_TOOL_SEMS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+_HOT_RELOAD_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+
+def _loop_primitive(cache, factory):
+    loop = asyncio.get_running_loop()
+    with _ASYNC_PRIMITIVES_LOCK:
+        primitive = cache.get(loop)
+        if primitive is None:
+            primitive = factory()
+            cache[loop] = primitive
+        return primitive
+
+
+def _tool_sem() -> asyncio.Semaphore:
+    # Giới hạn đồng thời để tránh 9Router rate-limit khi spam cancel.
+    return _loop_primitive(_TOOL_SEMS, lambda: asyncio.Semaphore(8))
+
+
+def _hot_reload_lock() -> asyncio.Lock:
+    return _loop_primitive(_HOT_RELOAD_LOCKS, asyncio.Lock)
+
+
+def _mark_tool_inflight(delta: int) -> None:
+    global _TOOL_INFLIGHT
+    with _TOOL_INFLIGHT_THREAD_COND:
+        _TOOL_INFLIGHT = max(0, _TOOL_INFLIGHT + delta)
+        if _TOOL_INFLIGHT == 0:
+            _TOOL_INFLIGHT_THREAD_COND.notify_all()
+
+
+def _wait_for_no_inflight_sync() -> None:
+    with _TOOL_INFLIGHT_THREAD_COND:
+        while _TOOL_INFLIGHT:
+            _TOOL_INFLIGHT_THREAD_COND.wait(timeout=0.05)
+
+
+async def _wait_for_no_inflight() -> None:
+    # _TOOL_INFLIGHT is process-global; use a thread condition so wait/notify
+    # crosses event-loop/thread boundaries.
+    await asyncio.to_thread(_wait_for_no_inflight_sync)
+
+
+@contextlib.asynccontextmanager
+async def _tool_single_flight_lock():
+    # Single-flight registries are process-global, so this guard must also be
+    # process-wide. Do not replace it with an asyncio.Lock scoped per loop.
+    _TOOL_SINGLE_FLIGHT_THREAD_LOCK.acquire()
+    try:
+        yield
+    finally:
+        _TOOL_SINGLE_FLIGHT_THREAD_LOCK.release()
+
+
 _NO_BACKGROUND_ON_CANCEL_TOOLS = {
     "alt_implementation",
     "ask_codebase",
@@ -62,6 +115,7 @@ _NO_BACKGROUND_ON_CANCEL_TOOLS = {
     "auto_tester",
     "benchmark_runner",
     "changelog_generator",
+    "claim_files",
     "consult",
     "dependency_upgrader",
     "doc_sync",
@@ -72,10 +126,13 @@ _NO_BACKGROUND_ON_CANCEL_TOOLS = {
     "prod_readiness_gate",
     "quick_task",
     "release_orchestrator",
+    "release_files",
     "run_single_agent",
     "security_autofix",
+    "session_heartbeat",
     "suggest_fix",
     "swarm_debug",
+    "takeover_stale_claim",
     "visual_reviewer",
     "wiki_ingest",
     "wiki_lint",
@@ -168,7 +225,11 @@ def _canonicalize_for_single_flight(value, key: str = ""):
 def _boolish_true(value) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in _TRUE_VALUES
-    return value in _TRUE_VALUES
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value == 1
+    return False
 
 
 def _mutation_identity_args(name: str, arguments: dict) -> dict:
@@ -286,7 +347,7 @@ def _prune_single_flight_results(now: float | None = None) -> None:
 
 
 async def _forget_single_flight(key: str, task: asyncio.Task) -> None:
-    async with _TOOL_SINGLE_FLIGHT_LOCK:
+    async with _tool_single_flight_lock():
         if _TOOL_SINGLE_FLIGHTS.get(key) is task:
             _TOOL_SINGLE_FLIGHTS.pop(key, None)
             replay_requested = key in _TOOL_SINGLE_FLIGHT_REPLAY_KEYS
@@ -1816,9 +1877,16 @@ def _ensure_lazy_settings_merge() -> None:
 
 
 def _reloadable_tool_modules() -> list[str]:
+    non_reloadable = {
+        # mcp_server imports workspace_scope directly and uses it while hot-reload
+        # runs. Reloading this module swaps the ContextVar object mid-context and
+        # makes token reset fail with "created by a different ContextVar".
+        "tools.workspace_context",
+    }
     names = [
         name for name in sys.modules
-        if name == "tools" or name.startswith("tools.") or name == "support_tools"
+        if (name == "tools" or name.startswith("tools.") or name == "support_tools")
+        and name not in non_reloadable
     ]
     # Reload dependency providers first, package/shim last so re-exported function refs update.
     priority = {
@@ -1834,7 +1902,7 @@ def _reloadable_tool_modules() -> list[str]:
 
 
 async def _ensure_fresh_tool_modules() -> list[str]:
-    async with _HOT_RELOAD_LOCK:
+    async with _hot_reload_lock():
         return await _ensure_fresh_tool_modules_locked()
 
 
@@ -1856,10 +1924,8 @@ async def _ensure_fresh_tool_modules_locked() -> list[str]:
     if not changed:
         return []
 
-    # Caller holds _HOT_RELOAD_LOCK so reload and new tool entry are serialized.
-    async with _TOOL_INFLIGHT_COND:
-        while _TOOL_INFLIGHT:
-            await _TOOL_INFLIGHT_COND.wait()
+    # Caller holds _hot_reload_lock() so reload and new tool entry are serialized.
+    await _wait_for_no_inflight()
 
     # Re-check under lock; another concurrent call may have already refreshed.
     dirty: list[str] = []
@@ -1894,8 +1960,25 @@ async def _ensure_fresh_tool_modules_locked() -> list[str]:
         except Exception as exc:
             _log.warning("Hot-reload skipped for %s: %s", name, exc)
     if reloaded:
+        _invalidate_lazy_export_caches(reloaded)
         _log.info("Hot-reloaded harness tool modules: %s", ", ".join(reloaded))
     return reloaded
+
+
+def _invalidate_lazy_export_caches(reloaded: list[str]) -> None:
+    dirty = set(reloaded)
+    for lazy_module_name in ("tools", "support_tools"):
+        lazy_module = sys.modules.get(lazy_module_name)
+        exports = getattr(lazy_module, "_EXPORTS", None) if lazy_module else None
+        if not isinstance(exports, dict):
+            continue
+        namespace = getattr(lazy_module, "__dict__", {})
+        for export_name, target in list(exports.items()):
+            if not isinstance(target, tuple) or not target:
+                continue
+            target_module = str(target[0])
+            if target_module in dirty:
+                namespace.pop(str(export_name), None)
 
 
 def _active_workspace() -> str:
@@ -2164,24 +2247,21 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
         top_level = depth == 0
         try:
             with workspace_scope(resolved_workspace):
-                async with _TOOL_SEM:
+                async with _tool_sem():
                     if top_level:
-                        async with _HOT_RELOAD_LOCK:
+                        async with _hot_reload_lock():
                             await _ensure_fresh_tool_modules_locked()
-                            async with _TOOL_INFLIGHT_COND:
-                                _TOOL_INFLIGHT += 1
+                            _mark_tool_inflight(1)
                     try:
                         return await _execute_tool(tool_name, arguments)
                     finally:
                         if top_level:
-                            async with _TOOL_INFLIGHT_COND:
-                                _TOOL_INFLIGHT -= 1
-                                _TOOL_INFLIGHT_COND.notify_all()
+                            _mark_tool_inflight(-1)
         finally:
             _TOOL_CALL_DEPTH.reset(depth_token)
 
     if single_flight_key:
-        async with _TOOL_SINGLE_FLIGHT_LOCK:
+        async with _tool_single_flight_lock():
             now = time.monotonic()
             _prune_single_flight_results(now)
             cached = _TOOL_SINGLE_FLIGHT_RESULTS.get(single_flight_key)
@@ -2252,7 +2332,7 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
             else:
                 _log.info("tool %s cancellation pending; duplicate retries remain blocked", tool_name)
                 if single_flight_key:
-                    async with _TOOL_SINGLE_FLIGHT_LOCK:
+                    async with _tool_single_flight_lock():
                         _TOOL_SINGLE_FLIGHT_REPLAY_KEYS.add(single_flight_key)
                 res = _json_response({"error": "cancel_pending", "detail": "Cancellation is pending for a mutating tool; duplicate retries are blocked until the original task exits."})
         with workspace_scope(resolved_workspace):
@@ -2729,8 +2809,16 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
                 timeout = float(raw_timeout)
             except (TypeError, ValueError):
                 return _json_response({"error": "invalid_argument", "detail": "limit/llm_limit must be integers and timeout must be numeric"})
-            if limit <= 0 or llm_limit < 0 or timeout < 5.0 or not math.isfinite(timeout):
-                return _json_response({"error": "invalid_argument", "detail": "limit must be > 0, llm_limit >= 0, timeout >= 5"})
+            if (
+                limit <= 0
+                or limit > 1000
+                or llm_limit < 0
+                or llm_limit > 100
+                or timeout < 5.0
+                or timeout > 300.0
+                or not math.isfinite(timeout)
+            ):
+                return _json_response({"error": "invalid_argument", "detail": "limit must be 1..1000, llm_limit 0..100, timeout 5..300"})
             return _json_response(await st.lesson_curator(
                 limit=limit,
                 promote=promote,

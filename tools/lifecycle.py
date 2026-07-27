@@ -162,6 +162,27 @@ DEBUG_WORDS = {"bug", "debug", "traceback", "exception", "crash", "500", "regres
 ARCH_WORDS = {"architecture", "schema", "database", "migration", "concurrency", "cache", "queue", "security", "auth", "api", "rls", "jwt", "permission", "trade-off", "a hay b", "nên"}
 RELEASE_WORDS = {"release", "deploy", "production", "prod", "changelog", "tag"}
 REFACTOR_WORDS = {"refactor", "rename", "delete", "remove", "dead code", "duplicate", "split", "extract"}
+AUDIT_CHECK_WORDS = {
+    "check", "audit", "scan", "verify", "validate", "ready", "status",
+    "kiểm", "kiem", "kiểm tra", "kiem tra", "rà", "ra soát", "rà soát",
+    "đã chạy", "da chay", "chạy chưa", "chay chua", "ổn chưa", "on chua",
+    "đầy đủ", "day du", "trước khi push", "truoc khi push",
+}
+SECURITY_CHECK_WORDS = {
+    "security", "secure", "secret", "secrets", "credential", "credentials",
+    "token", "password", "api key", "authorization", ".env", "env", "cors",
+    "auth", "bảo mật", "bao mat", "config", "cấu hình", "cau hinh",
+}
+GIT_CHECK_WORDS = {
+    "git", "commit", "push", "branch", "diff", "staged", "unstaged",
+    "ci", "pipeline", "workflow", "github actions", "gitlab", "provenance",
+    "release", "deploy", "prod", "trước khi push", "truoc khi push",
+}
+HARNESS_OPS_CHECK_WORDS = {
+    "harness", "mcp", "tool", "tools", "agent", "claude", "gemini",
+    "codex", "profile", "hook", "adapter", "parity", "nạp", "nap",
+    "tự giác", "tu giac", "tự chạy", "tu chay",
+}
 
 
 def _norm_files(files: list[str] | tuple[str, ...] | set[str] | str | None) -> list[str]:
@@ -314,8 +335,28 @@ def preflight_trigger(
         add("bug_repro_guard", "Require red-capable repro before hypothesis-first fixing.", args={"task": task or "", "changed_files": files, "diff": diff or ""}, required=True)
         add("telemetry_debugger", "Use only when log/stack trace exists and bug localization is needed.", args={"log_content": task or ""}, required=False)
 
+    audit_intent = _has_any(text, AUDIT_CHECK_WORDS)
+    security_audit = audit_intent and _has_any(text, SECURITY_CHECK_WORDS)
+    git_audit = audit_intent and _has_any(text, GIT_CHECK_WORDS)
+    harness_audit = audit_intent and _has_any(text, HARNESS_OPS_CHECK_WORDS)
+    if security_audit:
+        add("secret_scanner", "Explicit security audit/status prompt; scan secrets before answering.", args={"paths": files}, required=True)
+        add("env_parity_checker", "Explicit security audit/status prompt; compare .env.example and local env shape before answering.", required=True)
+        add("config_security_audit", "Explicit security audit/status prompt; inspect config/CORS/env risk before answering.", required=True)
+    if git_audit:
+        add("ci_pipeline_validator", "Explicit git/push/readiness audit prompt; validate CI workflow risk before answering.", args={"paths": files}, required=True)
+        add("provenance_checker", "Explicit git/push/readiness audit prompt; verify commit/remote/dependency evidence before answering.", args={"files": files, "context": task or "", "mode": mode or "safe"}, required=True)
+    if harness_audit:
+        add("harness_doctor", "Explicit harness status prompt; check MCP/profile/tool health before answering.", required=True)
+        add("adapter_parity_doctor", "Explicit harness/agent status prompt; verify Claude/Gemini/Codex rule and hook parity before answering.", required=True)
+        add("mcp_inventory", "Explicit harness/tool status prompt; check registered MCP inventory before answering.", required=False)
+    if audit_intent and (security_audit or git_audit or harness_audit):
+        add("auto_trigger", "Explicit audit/status prompt; run final/static aggregator now instead of waiting for the user to remind the agent.", args={"changed_files": files, "task": task or "", "stage": "final", "mode": mode or "safe"}, required=True)
+
     if _has_any(text, RELEASE_WORDS):
         add("prod_readiness_gate", "Release gates are not pre-code; run after implementation/final checks.", args={"changed_files": files, "task": task or "", "mode": mode or "safe"})
+
+    run_now_tools = {str(item.get("tool")) for item in run_now if isinstance(item, dict)}
 
     return {
         "status": "completed",
@@ -330,6 +371,7 @@ def preflight_trigger(
         "do_not_run_yet": [
             {"tool": tool, "reason": "post-code/final/release phase; run only after edits or before deploy"}
             for tool in sorted(POST_CODE_ONLY)
+            if tool not in run_now_tools
         ],
         "watcher_note": "auto_watch is background post-edit only; it must not run this preflight plan because the code may already be written by then.",
         "next_phase_after_code": "auto_trigger(stage='post_edit') for changed files, then auto_trigger(stage='final') or panel_review before reporting done.",
