@@ -17,7 +17,7 @@ import math
 import threading
 import time
 import unicodedata
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Optional
 from agents import Agent, AgentRole, AgentResult
@@ -100,6 +100,14 @@ _LESSON_INJECTION_MIN_SCORE = {
     "checked_edit": 8,
     "edit_event": 999,
     "project_seen": 999,
+}
+_GENERATED_LESSON_PATH_PARTS = {
+    ".next", ".nuxt", ".svelte-kit", ".turbo", ".vite", ".parcel-cache",
+    ".cache", "node_modules", "dist", "build", "out", "target",
+    "coverage", ".nyc_output", ".angular", ".expo", "__pycache__",
+}
+_GENERATED_LESSON_FILE_SUFFIXES = {
+    ".log", ".lock", ".pid", ".tmp", ".temp", ".pyc", ".pyo", ".pack", ".gz",
 }
 
 # ── Helper functions for CLI execution and LLM analysis ────────────────────────
@@ -1903,6 +1911,24 @@ def _lesson_min_injection_score(lesson: dict) -> int:
     return _LESSON_INJECTION_MIN_SCORE.get(lesson_type, 1)
 
 
+def _lesson_is_generated_file_noise(lesson: dict) -> bool:
+    files = lesson.get("files")
+    if not isinstance(files, list) or not files:
+        return False
+    checked = 0
+    noisy = 0
+    for item in files[:20]:
+        text = str(item or "").replace("\\", "/").strip().lower()
+        if not text:
+            continue
+        checked += 1
+        parts = {part for part in text.split("/") if part}
+        suffix = Path(text).suffix.lower()
+        if parts & _GENERATED_LESSON_PATH_PARTS or suffix in _GENERATED_LESSON_FILE_SUFFIXES:
+            noisy += 1
+    return checked > 0 and noisy == checked
+
+
 def _lesson_checkpoint_summary(lesson: dict) -> str:
     lines = []
     for label, key in (
@@ -1923,11 +1949,14 @@ def _lesson_checkpoint_summary(lesson: dict) -> str:
 def load_relevant_lessons_context(target_text: str, limit: int = 3) -> str:
     if not bool_flag("HARNESS_LESSONS_ENABLED", True, root=_get_active_workspace()):
         return ""
+    target_text = str(target_text or "")[:200_000]
     terms = _lesson_terms(target_text)
     if not terms:
         return ""
     scored = []
     for lesson in read_lessons(100, include_global=True):
+        if _lesson_is_generated_file_noise(lesson):
+            continue
         score = _lesson_score(terms, lesson, target_text)
         if score >= _lesson_min_injection_score(lesson):
             scored.append((score, lesson))
@@ -2302,7 +2331,41 @@ def _extract_and_apply_patch(files: Optional[list[str]], fix_text: str) -> tuple
         return False, "Block diff rỗng", None
         
     root = os.path.realpath(_get_active_workspace())
+    root_path = Path(root).resolve()
+
+    def _safe_patch_target(raw_path: str, *, require_existing: bool) -> tuple[str | None, Path | None, str | None]:
+        rel_text = str(raw_path or "").replace("\\", "/").strip().strip('"')
+        if not rel_text:
+            return None, None, "empty patch target"
+        rel_path = Path(rel_text)
+        if rel_path.is_absolute() or ".." in rel_path.parts:
+            return None, None, f"Refuse unsafe patch target outside workspace: {raw_path}"
+        lexical = root_path / rel_path
+        try:
+            resolved = lexical.resolve(strict=False)
+            outside = os.path.commonpath([str(resolved), str(root_path)]) != str(root_path)
+        except (OSError, RuntimeError, ValueError) as exc:
+            return None, None, f"Cannot resolve patch target {rel_text}: {exc}"
+        if outside:
+            return None, None, f"Refuse patch target outside workspace after symlink resolution: {rel_text}"
+        if _has_symlink_parent(root_path, lexical):
+            return None, None, f"Refuse patch target through symlink parent: {rel_text}"
+        if lexical.exists() or lexical.is_symlink():
+            if lexical.is_symlink():
+                return None, None, f"Refuse patch target symlink: {rel_text}"
+            if not lexical.is_file():
+                return None, None, f"Refuse patch target non-regular file: {rel_text}"
+            try:
+                if int(getattr(lexical.stat(), "st_nlink", 1) or 1) > 1:
+                    return None, None, f"Refuse patch target with multiple hardlinks: {rel_text}"
+            except OSError as exc:
+                return None, None, f"Cannot stat patch target {rel_text}: {exc}"
+        elif require_existing:
+            return None, None, f"Patch target does not exist: {rel_text}"
+        return rel_path.as_posix(), resolved, None
+
     target_file = None
+    target_path: Path | None = None
     patch_targets: list[str] = []
     for line in diff_content.splitlines():
         if line.startswith("--- ") or line.startswith("+++ "):
@@ -2313,14 +2376,12 @@ def _extract_and_apply_patch(files: Optional[list[str]], fix_text: str) -> tuple
                     fpath = fpath[2:]
                 if fpath in ("dev/null", "/dev/null"):
                     continue
-                full = os.path.realpath(os.path.join(root, fpath))
-                try:
-                    outside = os.path.commonpath([full, root]) != root
-                except ValueError:
-                    outside = True
-                if not outside:
-                    if fpath not in patch_targets:
-                        patch_targets.append(fpath)
+                safe_rel, safe_path, error = _safe_patch_target(fpath, require_existing=False)
+                if error:
+                    return False, error, None
+                if safe_rel and safe_rel not in patch_targets:
+                    patch_targets.append(safe_rel)
+                    target_path = safe_path
     if len(patch_targets) > 1:
         return False, "Patch đa file chưa được hỗ trợ bởi apply helper single-file", None
     if patch_targets:
@@ -2328,20 +2389,20 @@ def _extract_and_apply_patch(files: Optional[list[str]], fix_text: str) -> tuple
                         
     if not target_file and files:
         for f in files:
-            full = os.path.realpath(os.path.join(root, f))
-            try:
-                outside = os.path.commonpath([full, root]) != root
-            except ValueError:
-                outside = True
-            if not outside and os.path.isfile(full):
-                target_file = f
+            safe_rel, safe_path, error = _safe_patch_target(f, require_existing=True)
+            if not error and safe_rel and safe_path:
+                target_file = safe_rel
+                target_path = safe_path
                 break
                 
     if not target_file:
         return False, "Không xác định được file đích cần vá (patch)", None
         
-    full_target_path = os.path.realpath(os.path.join(root, target_file))
-    is_new_file = not os.path.exists(full_target_path)
+    target_entry = root_path / target_file
+    full_target_path = str(target_path or target_entry.resolve(strict=False))
+    target_entry = Path(full_target_path)
+    initial_fingerprint = _path_fingerprint(target_entry)
+    is_new_file = initial_fingerprint == ("missing",)
     
     if is_new_file:
         target_lines = []
@@ -2382,15 +2443,14 @@ def _extract_and_apply_patch(files: Optional[list[str]], fix_text: str) -> tuple
         
     hunks.sort(key=lambda h: h["old_start"], reverse=True)
     backup_path = full_target_path + ".bak"
-    try:
-        if is_new_file:
-            with open(backup_path, "w", encoding="utf-8") as f:
-                f.write("__NEW_FILE__")
-        else:
-            with open(backup_path, "w", encoding="utf-8") as f:
-                f.writelines(target_lines)
-    except Exception as e:
-        return False, f"Không tạo được file backup {target_file}.bak: {e}", None
+    backup_entry = Path(backup_path)
+    backup_initial = _path_fingerprint(backup_entry)
+    if backup_initial != ("missing",):
+        return False, f"Không tạo được file backup {target_file}.bak: backup path already exists or is unsafe", None
+    backup_lines = ["__NEW_FILE__"] if is_new_file else target_lines
+    backup_ok, backup_msg = _write_lines_atomic_if_unchanged(root_path, backup_entry, backup_lines, backup_initial)
+    if not backup_ok:
+        return False, f"Không tạo được file backup {target_file}.bak: {backup_msg}", None
         
     modified_lines = list(target_lines)
     for hunk in hunks:
@@ -2421,12 +2481,6 @@ def _extract_and_apply_patch(files: Optional[list[str]], fix_text: str) -> tuple
                         
         if best_match_idx == -1:
             try:
-                if is_new_file:
-                    if os.path.exists(full_target_path):
-                        os.remove(full_target_path)
-                else:
-                    with open(full_target_path, "w", encoding="utf-8") as f:
-                        f.writelines(target_lines)
                 if os.path.isfile(backup_path):
                     os.remove(backup_path)
             except Exception:
@@ -2449,17 +2503,12 @@ def _extract_and_apply_patch(files: Optional[list[str]], fix_text: str) -> tuple
             if parent_dir:
                 os.makedirs(parent_dir, exist_ok=True)
                 
-        with open(full_target_path, "w", encoding="utf-8") as f:
-            f.writelines(modified_lines)
+        write_ok, write_msg = _write_lines_atomic_if_unchanged(root_path, target_entry, modified_lines, initial_fingerprint)
+        if not write_ok:
+            raise OSError(write_msg)
         return True, f"Đã vá thành công file {target_file} (Backup lưu tại {target_file}.bak)", backup_path
     except Exception as e:
         try:
-            if is_new_file:
-                if os.path.exists(full_target_path):
-                    os.remove(full_target_path)
-            else:
-                with open(full_target_path, "w", encoding="utf-8") as f:
-                    f.writelines(target_lines)
             if os.path.isfile(backup_path):
                 os.remove(backup_path)
         except Exception:
@@ -2706,6 +2755,59 @@ def _path_fingerprint(path: Path) -> tuple:
         return ("error", str(e))
 
 
+def _validate_write_target_unchanged(root: Path, path: Path, expected: tuple) -> str | None:
+    try:
+        resolved = path.resolve(strict=False)
+        outside = os.path.commonpath([str(resolved), str(root)]) != str(root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return f"invalid path: {exc}"
+    if outside:
+        return "path resolves outside workspace"
+    if _has_symlink_parent(root, path):
+        return "path has symlink parent"
+    current = _path_fingerprint(path)
+    if current != expected:
+        return "target changed before write"
+    if path.exists() or path.is_symlink():
+        if path.is_symlink():
+            return "target is symlink"
+        if path.is_dir():
+            return "target is directory"
+        if not path.is_file():
+            return "target is not a regular file"
+        try:
+            if int(getattr(path.stat(), "st_nlink", 1) or 1) > 1:
+                return "target has multiple hardlinks"
+        except OSError as exc:
+            return f"cannot stat target: {exc}"
+    return None
+
+
+def _write_lines_atomic_if_unchanged(root: Path, path: Path, lines: list[str], expected: tuple) -> tuple[bool, str]:
+    root = root.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    validation = _validate_write_target_unchanged(root, path, expected)
+    if validation:
+        return False, validation
+    tmp_file = path.with_name(f".{path.name}.harness_patch_tmp_{uuid.uuid4().hex[:8]}")
+    try:
+        with tmp_file.open("w", encoding="utf-8", newline="") as f:
+            f.writelines(lines)
+        validation = _validate_write_target_unchanged(root, path, expected)
+        if validation:
+            return False, validation
+        os.replace(tmp_file, path)
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+    finally:
+        try:
+            if tmp_file.exists() or tmp_file.is_symlink():
+                tmp_file.unlink()
+        except Exception:
+            pass
+
+
 def _has_symlink_parent(root: Path, path: Path) -> bool:
     try:
         rel = path.relative_to(root)
@@ -2717,6 +2819,175 @@ def _has_symlink_parent(root: Path, path: Path) -> bool:
         if cur.is_symlink():
             return True
     return False
+
+
+@contextmanager
+def _copyback_file_lock(root: Path, rel_norm: str):
+    lock_key = hashlib.sha256(rel_norm.encode("utf-8", errors="replace")).hexdigest()
+    lock_path = root / ".harness" / "copyback_locks" / lock_key
+    with _lesson_file_lock(lock_path):
+        yield
+
+
+def _collect_isolated_status_changes(entries: list[str], wt_path: Path) -> tuple[list[str], list[dict]]:
+    changed_rels: list[str] = []
+    copy_items: list[dict] = []
+    seen: set[str] = set()
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if not entry.strip() or len(entry) < 4:
+            continue
+        xy = entry[:2]
+        rel_file = entry[3:]
+        alt_file = None
+        if xy[:1] in ("R", "C") and i < len(entries):
+            alt_file = entries[i]
+            i += 1
+        rel_file = _porcelain_status_path(xy, rel_file, alt_file, wt_path)
+        if " -> " in rel_file:
+            rel_file = rel_file.rsplit(" -> ", 1)[1]
+        rel = Path(rel_file)
+        if rel.is_absolute() or ".." in rel.parts:
+            continue
+        rel_norm = _norm_git_rel(rel_file)
+        if rel_norm in seen:
+            continue
+        seen.add(rel_norm)
+        x_code = xy[0].strip()
+        y_code = xy[1].strip()
+        changed_rels.append(rel_norm)
+        copy_items.append({
+            "rel_file": rel_file,
+            "rel_norm": rel_norm,
+            "rel": rel,
+            "xy": xy,
+            "is_delete": x_code == "D" or y_code == "D",
+        })
+    return changed_rels, copy_items
+
+
+def _copyback_isolated_changes(
+    safe_root: Path,
+    wt_path: Path,
+    copy_items: list[dict],
+    copy_snapshot: dict[str, tuple],
+) -> list[str]:
+    copy_errors: list[str] = []
+    safe_root = safe_root.resolve()
+
+    def _rollback(backups: list[tuple[Path, Path | None, bool]]) -> None:
+        for dest_entry, backup_path, existed in reversed(backups):
+            try:
+                if dest_entry.exists() or dest_entry.is_symlink():
+                    if dest_entry.is_dir() and not dest_entry.is_symlink():
+                        continue
+                    dest_entry.unlink()
+                if existed and backup_path is not None and backup_path.exists():
+                    dest_entry.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(backup_path, dest_entry)
+            except Exception as exc:
+                copy_errors.append(f"{dest_entry.name}: rollback failed: {exc}")
+
+    backup_dir = safe_root / ".harness" / f"copyback_backup_{uuid.uuid4().hex[:8]}"
+    backups: list[tuple[Path, Path | None, bool]] = []
+    try:
+        with ExitStack() as stack:
+            for item in sorted(copy_items, key=lambda value: str(value.get("rel_norm", ""))):
+                stack.enter_context(_copyback_file_lock(safe_root, str(item.get("rel_norm", ""))))
+
+            validated: list[dict] = []
+            for item in copy_items:
+                rel_file = str(item.get("rel_file") or "")
+                rel_norm = str(item.get("rel_norm") or _norm_git_rel(rel_file))
+                rel = item.get("rel")
+                if not isinstance(rel, Path):
+                    rel = Path(rel_file)
+                if rel.is_absolute() or ".." in rel.parts:
+                    copy_errors.append(f"{rel_file}: refusing unsafe copy-back path")
+                    continue
+                dest_entry = safe_root / rel
+                try:
+                    dest_file = dest_entry.resolve(strict=False)
+                    outside = os.path.commonpath([str(dest_file), str(safe_root)]) != str(safe_root)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    copy_errors.append(f"{rel_file}: invalid destination path: {exc}")
+                    continue
+                if outside:
+                    copy_errors.append(f"{rel_file}: refusing copy-back outside workspace")
+                    continue
+                if rel_norm not in copy_snapshot:
+                    copy_errors.append(f"{rel_file}: missing copy-back snapshot entry")
+                    continue
+                if _path_fingerprint(dest_entry) != copy_snapshot[rel_norm]:
+                    copy_errors.append(f"{rel_file}: changed during isolated apply; abort copy-back")
+                    continue
+                if dest_entry.is_symlink():
+                    copy_errors.append(f"{rel_file}: refusing copy-back over symlink destination")
+                    continue
+                if _has_symlink_parent(safe_root, dest_entry):
+                    copy_errors.append(f"{rel_file}: refusing copy-back through symlink parent")
+                    continue
+                if dest_entry.exists():
+                    if dest_entry.is_dir():
+                        copy_errors.append(f"{rel_file}: refusing copy-back over directory destination")
+                        continue
+                    if not dest_entry.is_file():
+                        copy_errors.append(f"{rel_file}: refusing copy-back over non-regular destination")
+                        continue
+                    try:
+                        if int(getattr(dest_entry.stat(), "st_nlink", 1) or 1) > 1:
+                            copy_errors.append(f"{rel_file}: refusing copy-back over hardlinked destination")
+                            continue
+                    except OSError as exc:
+                        copy_errors.append(f"{rel_file}: cannot stat destination: {exc}")
+                        continue
+                src_file = wt_path / rel_file
+                if not item.get("is_delete") and not (src_file.exists() or src_file.is_symlink()):
+                    copy_errors.append(f"{rel_file}: source missing in isolated worktree")
+                    continue
+                validated.append({**item, "dest_entry": dest_entry, "src_file": src_file})
+
+            if copy_errors:
+                return copy_errors
+
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            for item in validated:
+                dest_entry = item["dest_entry"]
+                rel_norm = str(item.get("rel_norm") or dest_entry.name)
+                existed = dest_entry.exists() or dest_entry.is_symlink()
+                backup_path: Path | None = None
+                if existed:
+                    backup_path = backup_dir / rel_norm
+                    backup_path.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(dest_entry, backup_path)
+                backups.append((dest_entry, backup_path, existed))
+
+            for item in validated:
+                dest_entry = item["dest_entry"]
+                rel_file = str(item.get("rel_file") or dest_entry.name)
+                rel_norm = str(item.get("rel_norm") or _norm_git_rel(rel_file))
+                try:
+                    validation = _validate_write_target_unchanged(safe_root, dest_entry, copy_snapshot[rel_norm])
+                    if validation:
+                        raise OSError(validation)
+                    if item.get("is_delete"):
+                        if dest_entry.exists() or dest_entry.is_symlink():
+                            if dest_entry.is_dir() and not dest_entry.is_symlink():
+                                raise OSError("refusing to delete directory")
+                            dest_entry.unlink()
+                    else:
+                        ok, copy_msg = _copy_regular_file_atomic(item["src_file"], dest_entry)
+                        if not ok:
+                            raise OSError(copy_msg)
+                except Exception as exc:
+                    copy_errors.append(f"{rel_file}: copy-back failed: {exc}")
+                    _rollback(backups)
+                    return copy_errors
+    finally:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+    return copy_errors
 
 
 def _apply_and_test_isolated(patch_content: str, files: Optional[list[str]]) -> tuple[bool, str, str]:
@@ -2791,110 +3062,29 @@ def _apply_and_test_isolated(patch_content: str, files: Optional[list[str]]) -> 
             cwd=str(wt_path), capture_output=True
         )
         changed_rels: list[str] = []
+        copy_items: list[dict] = []
         if r_status.returncode == 0:
             raw = r_status.stdout.decode("utf-8", errors="surrogateescape")
             entries = raw.split("\x00")
-            i = 0
-            while i < len(entries):
-                entry = entries[i]
-                i += 1
-                if not entry.strip() or len(entry) < 4:
-                    continue
-                xy = entry[:2]
-                rel_file = entry[3:]
-                alt_file = None
-                if xy[:1] in ("R", "C") and i < len(entries):
-                    alt_file = entries[i]
-                    i += 1
-                rel_file = _porcelain_status_path(xy, rel_file, alt_file, wt_path)
-                if " -> " in rel_file:
-                    rel_file = rel_file.rsplit(" -> ", 1)[1]
-                rel = Path(rel_file)
-                if rel.is_absolute() or ".." in rel.parts:
-                    continue
-                changed_rels.append(_norm_git_rel(rel_file))
+            changed_rels, copy_items = _collect_isolated_status_changes(entries, wt_path)
 
-            dirty = _scoped_dirty_status(repo_path, changed_rels)
-            if dirty["error"]:
-                return False, f"Không thể kiểm tra dirty worktree scoped: {dirty['error']}", test_log
-            if dirty["scoped_conflicts"]:
-                return False, (
-                    "Workspace chính có thay đổi trên đúng file sắp copy từ worktree — abort để tránh ghi đè: "
-                    + ", ".join(f"`{p}`" for p in dirty["scoped_conflicts"][:8])
-                ), test_log
+        dirty = _scoped_dirty_status(repo_path, changed_rels)
+        if dirty["error"]:
+            return False, f"Không thể kiểm tra dirty worktree scoped: {dirty['error']}", test_log
+        if dirty["scoped_conflicts"]:
+            return False, (
+                "Workspace chính có thay đổi trên đúng file sắp copy từ worktree — abort để tránh ghi đè: "
+                + ", ".join(f"`{p}`" for p in dirty["scoped_conflicts"][:8])
+            ), test_log
 
-            safe_root = repo_path.resolve()
-            copy_snapshot = {
-                rel: _path_fingerprint(safe_root / rel)
-                for rel in changed_rels
-            }
-            copy_errors: list[str] = []
-            i = 0
-            while i < len(entries):
-                entry = entries[i]
-                i += 1
-                if not entry.strip() or len(entry) < 4:
-                    continue
-                xy = entry[:2]
-                rel_file = entry[3:]
-                alt_file = None
-                if xy[:1] in ("R", "C") and i < len(entries):
-                    alt_file = entries[i]
-                    i += 1
-                rel_file = _porcelain_status_path(xy, rel_file, alt_file, wt_path)
-                if " -> " in rel_file:
-                    rel_file = rel_file.rsplit(" -> ", 1)[1]
-                rel = Path(rel_file)
-                if rel.is_absolute() or ".." in rel.parts:
-                    continue
-                dest_entry = safe_root / rel
-                try:
-                    dest_file = dest_entry.resolve(strict=False)
-                except (OSError, RuntimeError) as e:
-                    copy_errors.append(f"{rel_file}: invalid destination path: {e}")
-                    continue
-                try:
-                    outside = os.path.commonpath([str(dest_file), str(safe_root)]) != str(safe_root)
-                except ValueError:
-                    outside = True
-                if outside:
-                    _log.warning("[Harness] Skip copy-back outside workspace: %s", rel_file)
-                    continue
-                rel_norm = _norm_git_rel(rel_file)
-                if rel_norm not in copy_snapshot:
-                    copy_errors.append(f"{rel_file}: missing copy-back snapshot entry")
-                    continue
-                if _path_fingerprint(dest_entry) != copy_snapshot[rel_norm]:
-                    copy_errors.append(f"{rel_file}: changed during isolated apply; abort copy-back")
-                    continue
-                if dest_entry.is_symlink():
-                    copy_errors.append(f"{rel_file}: refusing copy-back over symlink destination")
-                    continue
-                if _has_symlink_parent(safe_root, dest_entry):
-                    copy_errors.append(f"{rel_file}: refusing copy-back through symlink parent")
-                    continue
-                src_file = wt_path / rel_file
-                x_code = xy[0].strip()
-                y_code = xy[1].strip()
-                is_delete = (x_code == "D" or y_code == "D")
-                if is_delete:
-                    try:
-                        if _path_fingerprint(dest_entry) != copy_snapshot[rel_norm]:
-                            copy_errors.append(f"{rel_file}: changed before delete; abort copy-back")
-                            continue
-                        if dest_file.exists() or dest_file.is_symlink():
-                            if dest_file.is_dir() and not dest_file.is_symlink():
-                                copy_errors.append(f"{rel_file}: refusing to delete directory")
-                            else:
-                                dest_entry.unlink()
-                    except Exception as e:
-                        copy_errors.append(f"{rel_file}: delete failed: {e}")
-                elif src_file.exists() or src_file.is_symlink():
-                    ok, copy_msg = _copy_regular_file_atomic(src_file, dest_entry)
-                    if not ok:
-                        copy_errors.append(f"{rel_file}: {copy_msg}")
-            if copy_errors:
-                return False, "Copy-back từ worktree không hoàn tất: " + "; ".join(copy_errors[:5]), test_log
+        safe_root = repo_path.resolve()
+        copy_snapshot = {
+            rel: _path_fingerprint(safe_root / rel)
+            for rel in changed_rels
+        }
+        copy_errors = _copyback_isolated_changes(safe_root, wt_path, copy_items, copy_snapshot)
+        if copy_errors:
+            return False, "Copy-back từ worktree không hoàn tất: " + "; ".join(copy_errors[:5]), test_log
                         
         suffix = ""
         if r_status.returncode == 0:

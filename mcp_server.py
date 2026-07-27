@@ -20,6 +20,7 @@ import sys
 import threading
 import ctypes
 import time
+import traceback
 import weakref
 from pathlib import Path
 from mcp.server import Server
@@ -52,10 +53,35 @@ _TOOL_SINGLE_FLIGHT_RESULTS: dict[str, tuple[float, list[types.TextContent]]] = 
 _TOOL_SINGLE_FLIGHT_REPLAY_KEYS: set[str] = set()
 _TOOL_SINGLE_FLIGHT_REPLAY_SECONDS = 60.0
 _ASYNC_PRIMITIVES_LOCK = threading.Lock()
-_TOOL_SINGLE_FLIGHT_THREAD_LOCK = threading.RLock()
+_TOOL_SINGLE_FLIGHT_THREAD_LOCK = threading.Lock()
 _TOOL_INFLIGHT_THREAD_COND = threading.Condition()
+_HEARTBEAT_THREAD_LOCK = threading.Lock()
+_HEARTBEAT_INFLIGHT = False
 _TOOL_SEMS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
 _HOT_RELOAD_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+
+_TRACE_SECRET_PATTERNS = (
+    (re.compile(r"(?i)(['\"]?)([A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?key|secret|token|credential|password|passwd|pwd)[A-Za-z0-9_.-]*)(\1)\s*[:=]\s*(?:'[^']*'|\"[^\"]*\"|[^'\"\s;&|,}]+)"), r"\1\2\3=[REDACTED]"),
+    (re.compile(r"\b(?:sk-(?:proj-|ant-api03-)?[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{6,}"), "Bearer [REDACTED]"),
+)
+
+
+def _redact_trace_message(message: str) -> str:
+    text = str(message)
+    for pattern, replacement in _TRACE_SECRET_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def _mcp_trace(message: str) -> None:
+    if os.getenv("HARNESS_MCP_TRACE") != "1":
+        return
+    try:
+        _log.debug("MCP trace pid=%s %s", os.getpid(), _redact_trace_message(message))
+    except Exception:
+        pass
 
 
 def _loop_primitive(cache, factory):
@@ -101,11 +127,17 @@ async def _wait_for_no_inflight() -> None:
 async def _tool_single_flight_lock():
     # Single-flight registries are process-global, so this guard must also be
     # process-wide. Do not replace it with an asyncio.Lock scoped per loop.
-    _TOOL_SINGLE_FLIGHT_THREAD_LOCK.acquire()
+    acquired = False
     try:
+        while True:
+            acquired = _TOOL_SINGLE_FLIGHT_THREAD_LOCK.acquire(blocking=False)
+            if acquired:
+                break
+            await asyncio.sleep(0.01)
         yield
     finally:
-        _TOOL_SINGLE_FLIGHT_THREAD_LOCK.release()
+        if acquired:
+            _TOOL_SINGLE_FLIGHT_THREAD_LOCK.release()
 
 
 _NO_BACKGROUND_ON_CANCEL_TOOLS = {
@@ -205,19 +237,6 @@ def _canonicalize_for_single_flight(value, key: str = ""):
         text = value.strip()
         if key in _SET_LIKE_SINGLE_FLIGHT_ARGS:
             return text
-        lower = text.lower()
-        if lower in {"true", "false"}:
-            return lower == "true"
-        if re.fullmatch(r"-?\d+", text):
-            try:
-                return int(text)
-            except ValueError:
-                return text
-        if re.fullmatch(r"-?\d+\.\d+", text):
-            try:
-                return float(text)
-            except ValueError:
-                return text
         return text
     return value
 
@@ -344,6 +363,9 @@ def _prune_single_flight_results(now: float | None = None) -> None:
     expired = [key for key, (expiry, _result) in _TOOL_SINGLE_FLIGHT_RESULTS.items() if expiry <= now]
     for key in expired:
         _TOOL_SINGLE_FLIGHT_RESULTS.pop(key, None)
+    while len(_TOOL_SINGLE_FLIGHT_RESULTS) > 512:
+        oldest = min(_TOOL_SINGLE_FLIGHT_RESULTS.items(), key=lambda item: item[1][0])[0]
+        _TOOL_SINGLE_FLIGHT_RESULTS.pop(oldest, None)
 
 
 async def _forget_single_flight(key: str, task: asyncio.Task) -> None:
@@ -656,6 +678,42 @@ async def list_tools() -> list[types.Tool]:
                     "changed_files": _FILES_SCHEMA,
                     "diff": {"type": "string", "description": "Unified diff hoặc summary diff nếu có"},
                     "task": {"type": "string", "description": "Task/user request hiện tại"},
+                },
+            },
+        ),
+        types.Tool(
+            name="ba_discovery",
+            description=(
+                "Static Business Analyst discovery gate for feature/product/workflow work. "
+                "Builds a concrete BA brief, detects ambiguous acronyms/domains, asks blocking company/user/context questions, "
+                "and tells the agent whether to research/spec/code or ask the user first. No LLM, no mutation."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string"},
+                    "changed_files": _FILES_SCHEMA,
+                    "company_type": {"type": "string", "description": "Optional known company/product type, e.g. B2B SaaS, factory internal tool"},
+                    "target_users": {"type": "string", "description": "Optional known primary users/roles"},
+                    "business_goal": {"type": "string", "description": "Optional desired business outcome/success metric"},
+                    "known_domain": {"type": "string", "description": "Optional clarified domain expansion for acronyms/industry"},
+                },
+            },
+        ),
+        types.Tool(
+            name="market_research_advisor",
+            description=(
+                "Static market/product research planner. Creates research queries, source priorities, borrow/avoid pattern brief, "
+                "or blocks with clarification questions when domain/company context is too vague. No web by itself, no mutation."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string"},
+                    "changed_files": _FILES_SCHEMA,
+                    "company_type": {"type": "string"},
+                    "target_users": {"type": "string"},
+                    "known_domain": {"type": "string"},
                 },
             },
         ),
@@ -2106,6 +2164,36 @@ def _close_startup_lock(fd: int) -> None:
         pass
 
 
+def _schedule_session_heartbeat(tool_name: str, tool_context: contextvars.Context) -> None:
+    global _HEARTBEAT_INFLIGHT
+    with _HEARTBEAT_THREAD_LOCK:
+        if _HEARTBEAT_INFLIGHT:
+            _mcp_trace(f"{tool_name} heartbeat skipped in_flight")
+            return
+        _HEARTBEAT_INFLIGHT = True
+
+    async def _run_heartbeat() -> None:
+        global _HEARTBEAT_INFLIGHT
+        try:
+            await asyncio.to_thread(st.session_heartbeat, task=f"mcp:{tool_name}")
+            _mcp_trace(f"{tool_name} heartbeat background ok")
+        except Exception as exc:
+            _log.debug("coordination heartbeat skipped for %s: %s", tool_name, exc)
+            _mcp_trace(f"{tool_name} heartbeat background error {type(exc).__name__}: {exc}")
+        finally:
+            with _HEARTBEAT_THREAD_LOCK:
+                _HEARTBEAT_INFLIGHT = False
+
+    try:
+        task = asyncio.create_task(_run_heartbeat(), name=f"mcp-heartbeat-{tool_name}", context=tool_context)
+    except Exception:
+        with _HEARTBEAT_THREAD_LOCK:
+            _HEARTBEAT_INFLIGHT = False
+        raise
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard, context=tool_context)
+
+
 def _rotate_bootstrap_log(log_path: Path) -> None:
     try:
         if log_path.exists() and log_path.stat().st_size > 1_000_000:
@@ -2221,6 +2309,7 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
     from agents import current_run_id, log_run_to_db
 
     tool_name = _normalize_tool_name(name)
+    _mcp_trace(f"call_tool start name={tool_name}")
     args_for_guard = arguments if isinstance(arguments, dict) else {}
     resolved_workspace = _workspace_for_tool_call(args_for_guard)
     run_id = f"mcp-{uuid.uuid4().hex[:8]}"
@@ -2228,14 +2317,16 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
     start_time = time.perf_counter()
     task: asyncio.Task | None = None
     with workspace_scope(resolved_workspace):
+        _mcp_trace(f"{tool_name} before lazy_merge")
         _ensure_lazy_settings_merge()
+        _mcp_trace(f"{tool_name} after lazy_merge before auto_watch")
         _kick_project_auto_watch()
+        _mcp_trace(f"{tool_name} after auto_watch before wiki")
         _kick_auto_wiki_ingest()
+        _mcp_trace(f"{tool_name} after wiki before heartbeat")
         tool_context = contextvars.copy_context()
-        try:
-            st.session_heartbeat(task=f"mcp:{tool_name}")
-        except Exception as exc:
-            _log.debug("coordination heartbeat skipped for %s: %s", tool_name, exc)
+        _schedule_session_heartbeat(tool_name, tool_context)
+        _mcp_trace(f"{tool_name} after heartbeat scheduled")
         allow_background_after_cancel = _allow_background_after_cancel(tool_name, args_for_guard)
         single_flight_key = None if allow_background_after_cancel else _single_flight_key(tool_name, args_for_guard)
     duplicate_inflight_res: list[types.TextContent] | None = None
@@ -2248,13 +2339,18 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
         try:
             with workspace_scope(resolved_workspace):
                 async with _tool_sem():
+                    _mcp_trace(f"{tool_name} acquired tool_sem depth={depth}")
                     if top_level:
                         async with _hot_reload_lock():
+                            _mcp_trace(f"{tool_name} before hot_reload")
                             await _ensure_fresh_tool_modules_locked()
+                            _mcp_trace(f"{tool_name} after hot_reload before inflight")
                             _mark_tool_inflight(1)
                     try:
+                        _mcp_trace(f"{tool_name} before execute")
                         return await _execute_tool(tool_name, arguments)
                     finally:
+                        _mcp_trace(f"{tool_name} execute finally top_level={top_level}")
                         if top_level:
                             _mark_tool_inflight(-1)
         finally:
@@ -2299,11 +2395,15 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
             return duplicate_inflight_res
         if task is None:
             return _json_response({"error": "internal_error", "detail": f"{tool_name} did not create a task."})
+        _mcp_trace(f"{tool_name} before await task")
         res = await asyncio.shield(task)
+        _mcp_trace(f"{tool_name} after await task")
         res = res or _json_response({"error": "empty_tool_result", "detail": f"{tool_name} returned no content."})
         with workspace_scope(resolved_workspace):
+            _mcp_trace(f"{tool_name} before lesson schedule")
             _schedule_mcp_tool_lesson(tool_name, arguments if isinstance(arguments, dict) else {}, res)
             _schedule_mcp_memory_events(tool_name, arguments if isinstance(arguments, dict) else {}, res, start_time)
+            _mcp_trace(f"{tool_name} after lesson schedule")
         return res
     except asyncio.CancelledError:
         if task is None:
@@ -2497,6 +2597,25 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
                 task=args.get("task"),
                 changed_files=args.get("changed_files"),
                 diff=args.get("diff"),
+            ))
+
+        if name == "ba_discovery":
+            return _json_response(st.ba_discovery(
+                task=args.get("task"),
+                changed_files=args.get("changed_files"),
+                company_type=args.get("company_type"),
+                target_users=args.get("target_users"),
+                business_goal=args.get("business_goal"),
+                known_domain=args.get("known_domain"),
+            ))
+
+        if name == "market_research_advisor":
+            return _json_response(st.market_research_advisor(
+                task=args.get("task"),
+                changed_files=args.get("changed_files"),
+                company_type=args.get("company_type"),
+                target_users=args.get("target_users"),
+                known_domain=args.get("known_domain"),
             ))
 
         if name == "bug_repro_guard":
@@ -2716,7 +2835,7 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
             return _json_response(await st.run_ledger(limit=args.get("limit", 20)))
 
         if name == "policy_profile":
-            return _json_response(await st.policy_profile(profile=args.get("profile", "balanced")))
+            return _json_response(await st.policy_profile(profile=args.get("profile")))
 
         if name == "agent_adapters":
             return _json_response(await st.agent_adapters())
@@ -2837,15 +2956,45 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
             if fast_error:
                 return _json_response({"error": "invalid_argument", "detail": fast_error})
             try:
-                agent_timeout = float(args.get("agent_timeout", 45.0) or 45.0)
+                raw_agent_timeout = args.get("agent_timeout", 45.0)
+                if raw_agent_timeout is None or raw_agent_timeout == "":
+                    raw_agent_timeout = 45.0
+                agent_timeout = float(raw_agent_timeout)
             except (TypeError, ValueError):
                 return _json_response({"error": "invalid_argument", "detail": "agent_timeout must be numeric"})
             if not math.isfinite(agent_timeout) or agent_timeout <= 0:
                 return _json_response({"error": "invalid_argument", "detail": "agent_timeout must be a positive finite number"})
             agent_timeout = min(agent_timeout, 45.0)
+            coordination_gate = None
+            coordination_warnings: list[str] = []
             if args.get("files"):
-                coordination_gate = st.conflict_check(files=args.get("files"), task=args.get("focus"), stage="panel_review")
-                if coordination_gate.get("status") == "blocked_conflict":
+                try:
+                    coordination_gate = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            st.conflict_check,
+                            files=args.get("files"),
+                            task=args.get("focus"),
+                            stage="panel_review",
+                        ),
+                        timeout=2.0,
+                    )
+                except asyncio.TimeoutError:
+                    coordination_gate = {
+                        "status": "degraded",
+                        "error": "conflict_check timeout",
+                        "hint": "Coordinator DB busy; panel_review continues without blocking on heartbeat/conflict advisory.",
+                    }
+                    coordination_warnings.append("coordination gate degraded before panel_review: conflict_check timeout")
+                except Exception as exc:
+                    coordination_gate = {
+                        "status": "degraded",
+                        "error": f"{type(exc).__name__}: {exc}",
+                        "hint": "Coordinator DB busy; panel_review continues without blocking on heartbeat/conflict advisory.",
+                    }
+                    coordination_warnings.append(
+                        f"coordination gate degraded before panel_review: {type(exc).__name__}: {exc}"
+                    )
+                if isinstance(coordination_gate, dict) and coordination_gate.get("status") == "blocked_conflict":
                     return _json_response({
                         "status": "blocked_conflict",
                         "verdict": "blocked_conflict",
@@ -2879,6 +3028,10 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
                     "degraded": True,
                     "timeout": True,
                 }
+            if coordination_gate is not None and isinstance(result, dict):
+                result.setdefault("coordination", coordination_gate)
+                if coordination_warnings:
+                    result["warnings"] = list(result.get("warnings") or []) + coordination_warnings
             return _json_response(result)
 
         if name == "consult":
@@ -3187,6 +3340,7 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
     except KeyError as e:
         return _json_response({"error": f"Thiếu argument bắt buộc: {e}"})
     except Exception as e:
+        _mcp_trace(f"_execute_tool exception name={name} {type(e).__name__}: {e}\n{traceback.format_exc(limit=8)}")
         return _json_response({"error": f"{type(e).__name__}: {e}"})
 
 

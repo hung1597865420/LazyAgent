@@ -11,6 +11,7 @@ import ctypes
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import uuid
@@ -31,7 +32,9 @@ from tools.watch_registry import (
 IGNORE_DIRS = {
     ".git", ".hg", ".svn", "__pycache__", ".mypy_cache", ".pytest_cache",
     ".ruff_cache", ".harness", ".harness_cache", ".harness_sandbox", ".harness_smoke",
-    "node_modules", "venv", ".venv", "dist", "build",
+    "node_modules", "venv", ".venv", "dist", "build", "out", "target",
+    ".next", ".nuxt", ".svelte-kit", ".turbo", ".vite", ".parcel-cache",
+    ".cache", "coverage", ".nyc_output", ".angular", ".expo",
 }
 IGNORE_DIR_PREFIXES = (
     ".harness_sandbox_",
@@ -216,17 +219,116 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
+def _pid_matches_lock_owner(pid: int, data: dict) -> bool:
+    script = str(data.get("script") or "").strip()
+    launcher = str(data.get("argv0") or "").strip()
+    if not script:
+        return False
+    try:
+        expected_script = str(Path(script).expanduser().resolve()).lower()
+    except (OSError, RuntimeError, ValueError):
+        expected_script = script.lower()
+    if pid == os.getpid():
+        try:
+            this_script = str(Path(__file__).resolve()).lower()
+        except (OSError, RuntimeError, ValueError):
+            return True
+        if expected_script == this_script:
+            return True
+        return bool(launcher and _same_script_path(sys.argv[0], launcher))
+    argv: list[str] = []
+    if os.name == "nt":
+        ps = (
+            f"Get-CimInstance Win32_Process -Filter \"ProcessId={int(pid)}\" "
+            "| Select-Object -ExpandProperty CommandLine"
+        )
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=5,
+            )
+            if proc.returncode == 0:
+                argv = _windows_command_line_to_argv(proc.stdout or "")
+        except Exception:
+            return True
+    else:
+        try:
+            raw = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
+            argv = [part.decode("utf-8", errors="replace") for part in raw.split(b"\x00") if part]
+        except OSError:
+            return True
+    if not argv:
+        return True
+    if _argv_script_matches(argv, expected_script):
+        return True
+    return bool(launcher and _same_script_path(argv[0], launcher))
+
+
+def _windows_command_line_to_argv(command_line: str) -> list[str]:
+    if not command_line.strip():
+        return []
+    argc = ctypes.c_int(0)
+    ptr = ctypes.windll.shell32.CommandLineToArgvW(ctypes.c_wchar_p(command_line), ctypes.byref(argc))
+    if not ptr:
+        return []
+    try:
+        return [ptr[i] for i in range(argc.value)]
+    finally:
+        ctypes.windll.kernel32.LocalFree(ptr)
+
+
+def _same_script_path(candidate: str, expected_script: str) -> bool:
+    text = str(candidate or "").strip().strip('"')
+    if not text:
+        return False
+    try:
+        candidate_path = str(Path(text).expanduser().resolve(strict=False)).replace("\\", "/").lower()
+        expected_path = str(Path(expected_script).expanduser().resolve(strict=False)).replace("\\", "/").lower()
+    except (OSError, RuntimeError, ValueError):
+        candidate_path = text.replace("\\", "/").lower()
+        expected_path = expected_script.replace("\\", "/").lower()
+    return candidate_path == expected_path
+
+
+def _argv_script_matches(argv: list[str], expected_script: str) -> bool:
+    if not argv:
+        return False
+    first = Path(str(argv[0])).name.lower()
+    if _same_script_path(argv[0], expected_script):
+        return True
+    if first not in {"python", "python.exe", "pythonw", "pythonw.exe", "py", "py.exe"}:
+        return False
+    skip_value_for = {"-W", "-X", "-Q"}
+    idx = 1
+    while idx < len(argv):
+        arg = str(argv[idx] or "")
+        if arg in {"-c", "-m"}:
+            return False
+        if arg in skip_value_for:
+            idx += 2
+            continue
+        if arg.startswith("-"):
+            idx += 1
+            continue
+        return _same_script_path(arg, expected_script)
+    return False
+
+
 def _lock_owner_alive(lock: Path) -> bool:
     data = _read_lock(lock)
     if data is None:
         return False
     try:
-        return _pid_alive(int(data.get("pid", 0)))
+        pid = int(data.get("pid", 0))
     except (ValueError, TypeError):
         return False
+    return _pid_alive(pid) and _pid_matches_lock_owner(pid, data)
 
 
-def _lock_stale_candidate(lock: Path, ttl: float = 900.0) -> dict | None:
+def _lock_stale_candidate(lock: Path, ttl: float = 900.0, alive_owner_grace: float = 30.0) -> dict | None:
     data = _read_lock(lock)
     if data is None:
         return {"unreadable": True}
@@ -235,10 +337,20 @@ def _lock_stale_candidate(lock: Path, ttl: float = 900.0) -> dict | None:
         ts = float(data.get("ts", 0))
     except (ValueError, TypeError):
         return {"unreadable": True}
-    expired = ts <= 0 or (time.time() - ts) > ttl
-    if expired and not _pid_alive(pid):
+    age = time.time() - ts
+    expired = ts <= 0 or age > ttl
+    if not expired:
+        return None
+    if not _pid_alive(pid):
         return data
-    return None
+    has_owner_identity = bool(str(data.get("script") or "").strip())
+    if not _pid_matches_lock_owner(pid, data):
+        if has_owner_identity and age <= max(ttl, alive_owner_grace):
+            return None
+        return data
+    if age <= max(ttl, alive_owner_grace):
+        return None
+    return data
 
 
 def _same_lock_owner(left: dict | None, right: dict | None) -> bool:
@@ -246,14 +358,21 @@ def _same_lock_owner(left: dict | None, right: dict | None) -> bool:
         return False
     if left.get("unreadable") or right.get("unreadable"):
         return bool(left.get("unreadable") and right.get("unreadable"))
-    keys = ("pid", "token", "ts", "root")
+    keys = ("pid", "token", "ts", "root", "script", "argv0")
     return all(str(left.get(key, "")) == str(right.get(key, "")) for key in keys)
 
 
 def _acquire_lock(lock: Path, ttl: float = 900.0) -> str | None:
     token = uuid.uuid4().hex
     root = lock.parent.resolve()
-    payload = json.dumps({"pid": os.getpid(), "ts": time.time(), "root": str(root), "token": token})
+    payload = json.dumps({
+        "pid": os.getpid(),
+        "ts": time.time(),
+        "root": str(root),
+        "script": str(Path(__file__).resolve()),
+        "argv0": str(sys.argv[0]),
+        "token": token,
+    })
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
     try:
         fd = os.open(str(lock), flags)
@@ -327,6 +446,24 @@ def _release_lock(lock: Path, token: str) -> None:
             lock.unlink()
         except OSError:
             pass
+
+
+def _touch_lock(lock: Path, token: str) -> bool:
+    data = _read_lock(lock)
+    if not data:
+        return False
+    try:
+        same_owner = int(data.get("pid", 0)) == os.getpid() and data.get("token") == token
+    except (ValueError, TypeError):
+        same_owner = False
+    if not same_owner:
+        return False
+    data["ts"] = time.time()
+    try:
+        lock.write_text(json.dumps(data), encoding="utf-8")
+        return True
+    except OSError:
+        return False
 
 
 def _pid_file_fresh(pid_file: Path, root: Path | None = None, ttl: float = 60.0) -> bool:
@@ -533,6 +670,7 @@ async def watch_global_forever() -> None:
                     snapshots[str(root)] = current
                     continue
                 try:
+                    _touch_lock(root / LOCK_FILE, lock_info)
                     result = await _auto_trigger_from_watch(
                         changed_files=files[:MAX_LOG_FILES],
                         task="auto_watch global detected workspace file changes",
@@ -620,6 +758,7 @@ async def watch_forever() -> None:
                 if not _owns_pid_file(pid_file):
                     print(f"[auto_watch] pid ownership changed, exiting: {root}")
                     return
+                _touch_lock(lock, lock_token)
                 result = await _auto_trigger_from_watch(
                     changed_files=files[:MAX_LOG_FILES],
                     task="auto_watch detected workspace file changes",

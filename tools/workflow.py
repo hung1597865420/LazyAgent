@@ -17,11 +17,14 @@ DEBUG_WORDS = {
 FEATURE_WORDS = {
     "feature", "build", "implement", "new module", "new api", "schema", "auth",
     "workflow", "dashboard", "payment", "upload", "realtime", "project", "múc",
+    "system", "management", "catalog", "catalogue", "registry", "inventory",
     "tính năng", "chức năng", "nghiệp vụ", "luồng", "màn hình", "module mới",
+    "hệ thống", "he thong", "quản lý", "quan ly", "danh mục", "danh muc",
 }
 CREATE_WORDS = {
     "build", "implement", "create", "develop", "scaffold", "new", "add",
-    "múc", "làm", "xây", "xây dựng", "thêm", "dev", "phát triển", "tạo",
+    "want", "need", "múc", "làm", "xây", "xây dựng", "thêm", "dev", "phát triển", "tạo",
+    "muốn", "cần",
 }
 BA_WORDS = {
     "business analyst", "requirement", "requirements", "stakeholder", "persona",
@@ -54,6 +57,242 @@ UI_EXTS = {".html", ".css", ".scss", ".sass", ".less", ".jsx", ".tsx", ".vue", "
 CODE_EXTS = UI_EXTS | {".py", ".js", ".ts", ".go", ".rs", ".java", ".kt", ".cs", ".php", ".rb", ".sql"}
 DOC_EXTS = {".md", ".mdx", ".rst", ".txt"}
 
+AMBIGUOUS_ACRONYMS: dict[str, list[str]] = {
+    "ems": [
+        "Employee Management System / HR operations",
+        "Energy Management System / facility energy monitoring",
+        "Event Management System / event operations",
+        "Equipment Maintenance System / asset maintenance",
+        "Education Management System / school training operations",
+        "Emergency Medical Services / dispatch and inventory",
+    ],
+    "crm": ["Customer relationship management", "Citizen request management", "Clinical records management"],
+    "cms": ["Content management system", "Case management system", "Compliance management system"],
+}
+
+CATALOG_WORDS = {"catalog", "catalogue", "danh mục", "danh sach", "danh sách", "master data", "registry", "inventory", "kho"}
+COMPANY_CONTEXT_WORDS = {
+    "b2b", "b2c", "saas", "enterprise", "startup", "agency", "factory", "manufacturing",
+    "school", "hospital", "logistics", "retail", "finance", "fintech", "internal tool",
+    "công ty", "cong ty", "nhà máy", "nha may", "trường", "truong", "bệnh viện", "benh vien",
+}
+ROLE_WORDS = {
+    "admin", "manager", "operator", "staff", "employee", "customer", "student", "teacher",
+    "technician", "accountant", "hr", "nhân viên", "nhan vien", "quản lý", "quan ly", "kế toán", "ke toan",
+}
+
+
+def _detected_ambiguous_terms(text: str) -> dict[str, list[str]]:
+    lower = str(text or "").lower()
+    found: dict[str, list[str]] = {}
+    for term, meanings in AMBIGUOUS_ACRONYMS.items():
+        if re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", lower):
+            found[term.upper()] = meanings
+    return found
+
+
+def _has_company_context(text: str) -> bool:
+    return _has_any(text, COMPANY_CONTEXT_WORDS)
+
+
+def _has_actor_context(text: str) -> bool:
+    return _has_any(text, ROLE_WORDS)
+
+
+def _catalog_objects(text: str) -> list[str]:
+    lower = str(text or "").lower()
+    objects: list[str] = []
+    if _has_any(lower, CATALOG_WORDS):
+        objects.extend(["category taxonomy", "search/filter facets", "item detail fields", "status/lifecycle", "import/export"])
+    if "billing" in lower or "invoice" in lower:
+        objects.extend(["plan", "usage metric", "invoice", "quota threshold", "workspace/customer account"])
+    if "inventory" in lower or "kho" in lower:
+        objects.extend(["SKU/item", "location", "stock movement", "supplier", "reorder threshold"])
+    return list(dict.fromkeys(objects))[:10]
+
+
+def _prioritized_questions(task: str, ambiguous: dict[str, list[str]], *, company_type: str | None, target_users: str | None) -> list[str]:
+    questions: list[str] = []
+    if ambiguous:
+        for term, meanings in ambiguous.items():
+            questions.append(f"`{term}` trong dự án này nghĩa là gì? Chọn/ghi rõ một trong: {', '.join(meanings)}.")
+    if not company_type and not _has_company_context(task):
+        questions.append("Công ty/sản phẩm thuộc dạng nào: SaaS B2B, nội bộ doanh nghiệp, nhà máy, trường học, bệnh viện, logistics, retail, hay ngành khác?")
+    if not target_users and not _has_actor_context(task):
+        questions.append("Ai dùng catalog hằng ngày: admin, operator, nhân viên nghiệp vụ, manager, customer/self-service, hay nhiều role?")
+    if _has_any(task, CATALOG_WORDS):
+        questions.append("Catalog quản lý đối tượng gì, và object chính có vòng đời/status nào?")
+        questions.append("Nguồn dữ liệu catalog đến từ đâu: nhập tay, import CSV/Excel, đồng bộ ERP/HRM/IoT/API, hay migration từ hệ cũ?")
+    questions.append("Mục tiêu thành công đo bằng gì: giảm thời gian tìm kiếm, giảm sai dữ liệu, chuẩn hóa quy trình, báo cáo, compliance, hay doanh thu?")
+    return questions[:6]
+
+
+def ba_discovery(
+    *,
+    task: str | None = None,
+    changed_files: list[str] | None = None,
+    company_type: str | None = None,
+    target_users: str | None = None,
+    business_goal: str | None = None,
+    known_domain: str | None = None,
+) -> dict[str, Any]:
+    """Return a concrete static BA brief and clarification gate for feature work."""
+    files = _norm_files(changed_files)
+    text = "\n".join([task or "", company_type or "", target_users or "", business_goal or "", known_domain or "", "\n".join(files)])
+    ambiguous = _detected_ambiguous_terms(text)
+    blocking_ambiguous = {} if known_domain else ambiguous
+    has_company = bool(company_type) or _has_company_context(text)
+    has_users = bool(target_users) or _has_actor_context(text)
+    questions = _prioritized_questions(task or "", blocking_ambiguous, company_type=company_type, target_users=target_users)
+    must_clarify = bool(blocking_ambiguous) or not has_company or not has_users
+    catalog_signal = _has_any(text, CATALOG_WORDS)
+
+    assumptions: list[str] = []
+    if not must_clarify:
+        assumptions.append(f"Company context: {company_type or 'inferred from task'}")
+        assumptions.append(f"Primary users: {target_users or 'inferred from task'}")
+    elif catalog_signal:
+        assumptions.append("Catalog feature detected, but domain/company/user role is not specific enough to research or design safely.")
+    else:
+        assumptions.append("Feature request detected, but business context is incomplete.")
+
+    requirements = [
+        "Define the object model and required fields before UI/API implementation.",
+        "Define role permissions for create/read/update/archive/export/import.",
+        "Define list, detail, search, filter, sort, pagination, bulk action, and audit history expectations.",
+        "Define empty/loading/error/permission-denied states and CSV/Excel import/export rules where relevant.",
+    ]
+    if catalog_signal:
+        requirements.extend([
+            "Define duplicate detection, naming convention, taxonomy/category hierarchy, and inactive/archive behavior.",
+            "Define source of truth and sync conflict rules if catalog data comes from another system.",
+        ])
+
+    acceptance = [
+        "Given a permitted user, when they create or edit a catalog item, then required fields and duplicate rules are enforced.",
+        "Given a large catalog, when a user searches/filters/sorts, then results remain understandable and performant.",
+        "Given a user without permission, when they access restricted catalog actions, then actions are hidden or blocked with clear feedback.",
+        "Given import/export is in scope, when CSV/Excel contains invalid rows, then the system reports row-level errors without corrupting valid data.",
+    ]
+
+    research_handoff = {
+        "tool": "market_research_advisor",
+        "should_run_now": not must_clarify,
+        "blocked_until_questions_answered": must_clarify,
+        "reason": "Research needs industry/company/user context; otherwise the agent may benchmark the wrong domain or catalog market.",
+        "args": {
+            "task": task or "",
+            "company_type": company_type or "",
+            "target_users": target_users or "",
+            "known_domain": known_domain or "",
+        },
+    }
+
+    return {
+        "status": "needs_clarification" if must_clarify else "completed",
+        "recommended_next_action": "ask_user" if must_clarify else "run_market_research_then_spec",
+        "task": task or "",
+        "files": files,
+        "ambiguous_terms": ambiguous,
+        "assumptions": assumptions,
+        "blocking_questions": questions if must_clarify else [],
+        "ba_brief": {
+            "business_goal": business_goal or "not provided",
+            "company_type": company_type or ("inferred from prompt" if has_company else "missing"),
+            "target_users": target_users or ("inferred from prompt" if has_users else "missing"),
+            "core_objects": _catalog_objects(text),
+            "must_have_requirements": requirements,
+            "acceptance_criteria": acceptance,
+            "out_of_scope_to_confirm": [
+                "multi-tenant billing/charging impact",
+                "external marketplace/public catalog",
+                "offline/mobile scanner workflows",
+                "ERP/HRM/IoT two-way sync",
+            ],
+            "risks": [
+                "Wrong EMS interpretation leads to wrong data model and irrelevant market research.",
+                "Catalogs often fail from unclear source-of-truth, duplicate handling, permissions, and import/export error states.",
+                "UI can look complete while missing operational states: inactive items, audit trail, bulk edits, and failed sync rows.",
+            ],
+        },
+        "research_handoff": research_handoff,
+        "handoff_to_agent": [
+            "Do not implement until blocking_questions are answered when status=needs_clarification.",
+            "After clarification, run market_research_advisor and fold its patterns into spec_first.",
+            "Then implement a thin vertical slice: object model + list/search + create/edit + permissions + one import/export path if in scope.",
+        ],
+    }
+
+
+def market_research_advisor(
+    *,
+    task: str | None = None,
+    company_type: str | None = None,
+    target_users: str | None = None,
+    known_domain: str | None = None,
+    changed_files: list[str] | None = None,
+) -> dict[str, Any]:
+    """Return a static market-research plan and gate; it does not browse by itself."""
+    files = _norm_files(changed_files)
+    text = "\n".join([task or "", company_type or "", target_users or "", known_domain or "", "\n".join(files)])
+    ambiguous = _detected_ambiguous_terms(text)
+    blocking_ambiguous = {} if known_domain else ambiguous
+    missing_context = bool(blocking_ambiguous) or not (company_type or known_domain or _has_company_context(text)) or not (target_users or _has_actor_context(text))
+    if missing_context:
+        return {
+            "status": "needs_clarification",
+            "recommended_next_action": "ask_user_before_research",
+            "reason": "Market research would be low-signal without domain/company/user context.",
+            "ambiguous_terms": ambiguous,
+            "questions_before_research": _prioritized_questions(task or "", blocking_ambiguous, company_type=company_type, target_users=target_users)[:4],
+            "do_not_do": [
+                "Do not benchmark generic catalog apps if the domain/acronym is unknown.",
+                "Do not copy UI from unrelated industries.",
+                "Do not invent market facts without sources.",
+            ],
+        }
+
+    subject = known_domain or company_type or "the specified product domain"
+    target = target_users or "primary operators/admins"
+    base = f"{subject} catalog management for {target}"
+    return {
+        "status": "completed",
+        "recommended_next_action": "research_then_write_brief",
+        "research_queries": [
+            f"{base} product patterns",
+            f"{base} SaaS admin UI examples",
+            f"{base} import export duplicate management best practices",
+            f"{base} permissions audit trail workflow",
+            f"{base} empty loading error states UX",
+        ],
+        "sources_to_prioritize": [
+            "official docs of comparable products",
+            "public product screenshots/docs from established SaaS/admin tools",
+            "pattern libraries for enterprise data tables and catalog management",
+            "case studies only when they describe workflow and constraints, not just visuals",
+        ],
+        "brief_template": {
+            "market_patterns_to_borrow": [
+                "faceted search/filter chips with saved views",
+                "bulk import/export with row-level validation",
+                "archive/inactive state instead of destructive delete",
+                "role-aware actions and audit history",
+            ],
+            "anti_patterns_to_avoid": [
+                "single flat table with no taxonomy or ownership",
+                "CSV import that fails the whole file without row diagnostics",
+                "unclear duplicate merge rules",
+                "beautiful dashboard that hides operational errors",
+            ],
+            "acceptance_criteria_updates": [
+                "Research-backed list/detail/import/export states are reflected in spec.",
+                "At least one comparable pattern is mapped to each critical workflow.",
+                "Trade-offs are recorded before implementation starts.",
+            ],
+        },
+        "handoff_to_agent": "Use these queries with web/official docs if profile allows research, then write a short sourced brief before spec/code.",
+    }
+
 
 def _norm_files(files: list[str] | None) -> list[str]:
     seen: set[str] = set()
@@ -75,7 +314,18 @@ def _ext(path: str) -> str:
 
 def _has_any(text: str, words: set[str]) -> bool:
     lower = str(text or "").lower()
-    return any(word in lower for word in words)
+    for word in words:
+        needle = str(word or "").strip().lower()
+        if not needle:
+            continue
+        asciiish = bool(re.fullmatch(r"[a-z0-9_][a-z0-9_ -]*[a-z0-9_]", needle) or re.fullmatch(r"[a-z0-9_]", needle))
+        if asciiish:
+            pattern = r"(?<![a-z0-9])" + re.escape(needle).replace(r"\ ", r"[\s_-]+") + r"(?![a-z0-9])"
+            if re.search(pattern, lower):
+                return True
+        elif needle in lower:
+            return True
+    return False
 
 
 def _is_doc_file(path: str) -> bool:
@@ -132,7 +382,7 @@ def workflow_router(
     doc_only = bool(files) and all(_is_doc_file(f) for f in files)
     test_only = bool(files) and all(_is_test_file(f) for f in files)
     doc_maintenance = (doc_only or _requests_doc_only(text)) and _has_any(text, DOC_WORDS | MAINTENANCE_WORDS) and not explicit_ba_signal
-    test_maintenance = (test_only or _requests_tests_only(text)) and _has_any(text, MAINTENANCE_WORDS | TDD_WORDS) and not explicit_ba_signal
+    test_maintenance = ((test_only and _has_any(text, MAINTENANCE_WORDS | TDD_WORDS)) or _requests_tests_only(text)) and not explicit_ba_signal
     explicit_repro_signal = _has_any(text, {"repro:", "reproduce", "failing", "fails", "traceback", "stack trace", "exception"})
     effective_debug_intent = debug_intent and not ((doc_maintenance or test_maintenance) and not explicit_repro_signal)
     review_only = review_only_candidate and not explicit_ba_signal

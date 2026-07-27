@@ -4,6 +4,7 @@ Idempotent: chạy lại bao nhiêu lần cũng không tạo trùng lặp.
 """
 import json
 import os
+import base64
 import re
 import shlex
 import subprocess
@@ -19,7 +20,7 @@ GEMINI_MARKER = "<!-- agent-harness -->"
 CODEX_PROFILE_MARKER = "<!-- agent-harness-runtime-profile-policy -->"
 HOOK_ID = "agent-harness-panel-reminder"
 LESSON_HOOK_ID = "agent-harness-lesson-recorder"
-RULES_VERSION = "2026-07-23-precode-lifecycle-r1"
+RULES_VERSION = "2026-07-27-all-agent-lifecycle-diagnostics-r3"
 RULES_STAMP_FILE = ".harness_rules_version"
 
 
@@ -33,6 +34,28 @@ def _harness_server() -> str:
 
 def _shell_join(argv: list[str]) -> str:
     return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+
+
+def _windows_powershell_quote(value: str) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _windows_bash_safe_command(argv: list[str]) -> str:
+    """Render a Windows hook command that survives bash-backed clients.
+
+    Antigravity can execute Claude hooks through /usr/bin/bash on Windows. Use a
+    PowerShell EncodedCommand so paths are not interpreted by bash or cmd.exe.
+    """
+    if os.name != "nt":
+        return shlex.join(argv)
+
+    script = "& " + " ".join(_windows_powershell_quote(arg) for arg in argv)
+    encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    return (
+        "powershell.exe -NoProfile -NonInteractive "
+        "-ExecutionPolicy Bypass -EncodedCommand "
+        f"{encoded}"
+    )
 
 
 def _toml_basic_string(value: str) -> str:
@@ -204,7 +227,8 @@ COMMON_AUTO_PILOT_RULES = """\
 - **Tool lifecycle bắt buộc:** `preflight_trigger` chạy TRƯỚC khi plan/code để phân bổ BA/market research/UI/spec/ask_codebase/consult/alt_implementation. Client hook như Claude `UserPromptSubmit` có thể đã inject `Harness pre-code lifecycle snapshot`; coi snapshot đó là preflight bắt buộc, không bỏ qua chỉ vì chưa tự gọi tool. `auto_trigger` chỉ chạy SAU batch edit hoặc final. Không chờ `auto_trigger` cuối mới phát hiện BA/consult/ask_codebase.
 - `tool_lifecycle` là source map toàn bộ MCP tools theo phase: session_start, cross_session_coordination, orchestration_loop, preflight_before_code, during_implementation, post_edit_batch, background_watch, final_review, release_gate, memory_docs_ops. Khi phân vân tool nào chạy lúc nào, gọi static tool này trước.
 - Trước mọi auto tool, đọc runtime profile global. Chọn mode như sau: `off/light/standard/balanced/review` dùng `mode="safe"`; chỉ `heavy`/`max` hoặc prompt hiện tại yêu cầu rõ full/max/prod/release mới dùng `mode="max"`. Không dùng `mode=max` chỉ vì rule cũ hoặc vì tên profile là `balanced`.
-- Khi bắt đầu coding task không tầm thường: gọi `preflight_trigger(task="<prompt>", changed_files=[... nếu đã biết], mode="<safe|max theo profile>")`. Chạy/áp dụng các item `required=true` không bị profile block trước khi code: BA checklist, `ask_codebase`, `consult`, `ui_skill_router`, `hallmark_bridge`, `speckit_bridge`, `bug_repro_guard`.
+- Khi bắt đầu coding task không tầm thường: gọi `preflight_trigger(task="<prompt>", changed_files=[... nếu đã biết], mode="<safe|max theo profile>")`. Chạy/áp dụng các item `required=true` không bị profile block trước khi code: `ba_discovery`, `market_research_advisor`, `ask_codebase`, `consult`, `ui_skill_router`, `hallmark_bridge`, `speckit_bridge`, `bug_repro_guard`.
+- BA discovery là gate thật, không chỉ checklist. Nếu `ba_discovery.status="needs_clarification"` thì dừng hỏi user các `blocking_questions`; không tự research thị trường, không tự spec/code theo acronym/domain mơ hồ. Ví dụ mọi prompt kiểu "catalog cho EMS/CRM/CMS/..." mà thiếu ngành/company type/user role phải hỏi rõ domain trước. Chỉ chạy `market_research_advisor` sau khi BA đủ context hoặc user đã cung cấp `company_type`/`target_users`/`known_domain`.
 - Khi user đưa prompt coding task có nhiều bước hoặc không xong ngay bằng một edit nhỏ: chỉ gọi `goal_autopilot(mode="init", goal="<nguyên prompt user>")` khi profile cho phép goal automation. Nếu hook đã báo `Harness goal lifecycle ... status=initialized_static/existing_active`, dùng active goal đó ngay và không init trùng. Làm từng part theo thứ tự; sau mỗi batch edit, gọi `auto_trigger` bằng mode được profile cho phép, rồi gọi `goal_supervisor(last_checks=<auto_trigger result>, changed_files=[...], diff="<nếu có>")` để lấy next_action cứng: `continue_part`, `run_check`, `run_final`, `blocked_ask_user`, hoặc `complete`.
 - Khi user muốn nhập prompt trực tiếp cho harness tự lái từ đầu đến cuối, hoặc nói "không phụ thuộc client tự gọi tool": dùng `goal_runner(prompt="<nguyên prompt>", mode="<safe|max theo profile>")`. Tool này tự init goal, gọi agent CLI nếu có, chạy `auto_trigger`, hỏi `goal_supervisor`, rồi final qua `prod_readiness_gate` khi phù hợp.
 - Khi user hỏi "đã kiểm tra chưa", "bảo mật đầy đủ chưa", "harness/git/CI đã chạy chưa", "đã nạp chưa", "harness ổn chưa", cài qua agent nào, MCP config có drift không, context có đủ/tiết kiệm không, hoặc cần benchmark/resume: phải chủ động gọi `preflight_trigger` hoặc chạy trực tiếp gói static phù hợp trước khi trả lời. Security/git/harness audit tối thiểu gồm `secret_scanner`, `env_parity_checker`, `config_security_audit`, `ci_pipeline_validator`, `provenance_checker`, `harness_doctor`, `adapter_parity_doctor`, và `auto_trigger(stage="final", mode="safe")` khi profile cho phép; ops tools khác gồm `install_manifest`, `mcp_inventory`, `context_budget`, `context_auditor`, `ask_codebase_health`, `goal_runner_control`, `run_ledger`, `policy_profile`, `agent_adapters`, `benchmark_runner`, `patch_safety_check`.
@@ -235,7 +259,8 @@ Có MCP server `agent-harness` (12 model trên 9Router Proxy) hỗ trợ coding.
 - `tool_lifecycle` là source map toàn bộ MCP tools theo phase: session_start, cross_session_coordination, orchestration_loop, preflight_before_code, during_implementation, post_edit_batch, background_watch, final_review, release_gate, memory_docs_ops. Khi phân vân tool nào chạy lúc nào, gọi static tool này trước.
 - **Cross-session coordinator tự động:** đầu session/prompt mới gọi hoặc tin vào heartbeat MCP tự động `session_heartbeat`; trước khi sửa file đã biết rõ scope thì gọi `claim_files(files=[...], task="<prompt>")`; trước `auto_trigger`, `panel_review`, `prod_readiness_gate`, commit hoặc báo xong phải để `conflict_check(files=[...], stage="<phase>")` chạy. Nếu trả `blocked_conflict`, dừng, refresh diff hoặc chờ owner; không tự takeover active owner. `takeover_stale_claim` chỉ dùng khi claim stale rõ ràng. Watcher chỉ ghi event + conflict_check, không claim/merge.
 - Trước mọi auto tool, đọc runtime profile global. Chọn mode như sau: `off/light/standard/balanced/review` dùng `mode="safe"`; chỉ `heavy`/`max` hoặc prompt hiện tại yêu cầu rõ full/max/prod/release mới dùng `mode="max"`. Không dùng `mode=max` chỉ vì rule cũ hoặc vì tên profile là `balanced`.
-- Khi bắt đầu coding task không tầm thường: gọi `preflight_trigger(task="<prompt>", changed_files=[... nếu đã biết], mode="<safe|max theo profile>")`. Chạy/áp dụng các item `required=true` không bị profile block trước khi code: BA checklist, `ask_codebase`, `consult`, `ui_skill_router`, `hallmark_bridge`, `speckit_bridge`, `bug_repro_guard`.
+- Khi bắt đầu coding task không tầm thường: gọi `preflight_trigger(task="<prompt>", changed_files=[... nếu đã biết], mode="<safe|max theo profile>")`. Chạy/áp dụng các item `required=true` không bị profile block trước khi code: `ba_discovery`, `market_research_advisor`, `ask_codebase`, `consult`, `ui_skill_router`, `hallmark_bridge`, `speckit_bridge`, `bug_repro_guard`.
+- BA discovery là gate thật, không chỉ checklist. Nếu `ba_discovery.status="needs_clarification"` thì dừng hỏi user các `blocking_questions`; không tự research thị trường, không tự spec/code theo acronym/domain mơ hồ. Ví dụ mọi prompt kiểu "catalog cho EMS/CRM/CMS/..." mà thiếu ngành/company type/user role phải hỏi rõ domain trước. Chỉ chạy `market_research_advisor` sau khi BA đủ context hoặc user đã cung cấp `company_type`/`target_users`/`known_domain`.
 - Khi user đưa prompt coding task có nhiều bước hoặc không xong ngay bằng một edit nhỏ: chỉ gọi `mcp__agent-harness__goal_autopilot(mode="init", goal="<nguyên prompt user>")` khi profile cho phép goal automation. Nếu hook đã báo `Harness goal lifecycle ... status=initialized_static/existing_active`, dùng active goal đó ngay và không init trùng. Làm từng part theo thứ tự; sau mỗi batch edit, gọi `auto_trigger` bằng mode được profile cho phép, rồi gọi `goal_supervisor(last_checks=<auto_trigger result>, changed_files=[...], diff="<nếu có>")` để lấy next_action cứng: `continue_part`, `run_check`, `run_final`, `blocked_ask_user`, hoặc `complete`.
 - Khi user muốn nhập prompt trực tiếp cho harness tự lái từ đầu đến cuối, hoặc nói "không phụ thuộc client tự gọi tool": dùng `mcp__agent-harness__goal_runner(prompt="<nguyên prompt>", mode="<safe|max theo profile>")`. Tool này tự init goal, gọi agent CLI nếu có, chạy `auto_trigger`, hỏi `goal_supervisor`, rồi final qua `prod_readiness_gate` khi phù hợp.
 - Khi user hỏi "đã kiểm tra chưa", "bảo mật đầy đủ chưa", "harness/git/CI đã chạy chưa", "đã nạp chưa", "harness ổn chưa", cài qua agent nào, MCP config có drift không, context có đủ/tiết kiệm không, hoặc cần benchmark/resume: phải chủ động gọi `preflight_trigger` hoặc chạy trực tiếp gói static phù hợp trước khi trả lời. Security/git/harness audit tối thiểu gồm `secret_scanner`, `env_parity_checker`, `config_security_audit`, `ci_pipeline_validator`, `provenance_checker`, `harness_doctor`, `adapter_parity_doctor`, và `auto_trigger(stage="final", mode="safe")` khi profile cho phép; ops tools khác gồm `install_manifest`, `mcp_inventory`, `context_budget`, `context_auditor`, `ask_codebase_health`, `goal_runner_control`, `run_ledger`, `policy_profile`, `agent_adapters`, `benchmark_runner`, `patch_safety_check`.
@@ -324,7 +349,7 @@ HOOK_REMINDER_CMD = (
     'toan bo files da sua; neu supervisor tra run_final thi goi goal_autopilot mode=complete, neu tra complete moi bao xong. Khong gui .env that vao panel_review."}}\''
 )
 
-LESSON_HOOK_CMD = _shell_join([sys.executable, str(_harness_root() / "harness_hook.py")])
+LESSON_HOOK_CMD = _windows_bash_safe_command([sys.executable, str(_harness_root() / "harness_hook.py")])
 
 
 def _read_md(md_path: Path) -> tuple[str, str] | None:
@@ -408,6 +433,23 @@ def _strip_managed_section(content: str, marker: str) -> tuple[str, bool]:
         removed = True
 
 
+def _preserve_unmatched_managed_marker(content: str, marker: str) -> str:
+    start = _find_marker_line(content, marker)
+    if start == -1:
+        return content
+    line_end = content.find("\n", start)
+    if line_end == -1:
+        line_end = len(content)
+        newline = ""
+    else:
+        newline = "\n"
+    name = marker.strip()
+    if name.startswith("<!--") and name.endswith("-->"):
+        name = name[4:-3].strip()
+    preserved = f"<!-- preserved-corrupt-managed-marker: {name} -->"
+    return content[:start] + preserved + newline + content[line_end + (1 if newline else 0):]
+
+
 def _strip_legacy_harness_section_from_agents(content: str) -> tuple[str, bool]:
     """Remove old AGENTS.md harness blocks, including malformed tail blocks.
 
@@ -475,7 +517,11 @@ def merge_claude_md(claude_dir: Path) -> int:
         if result is None:
             return 1
         content, enc = result
-        stripped, replaced = _strip_managed_section(content, CLAUDE_MARKER)
+        try:
+            stripped, replaced = _strip_managed_section(content, CLAUDE_MARKER)
+        except ValueError as e:
+            print(f"[warn] CLAUDE.md co managed marker hong ({e}); preserve user text va append block moi.")
+            stripped, replaced = _preserve_unmatched_managed_marker(content, CLAUDE_MARKER), False
         stripped, unmarked_legacy_replaced = _strip_unmarked_legacy_harness_section(stripped)
         replaced = replaced or unmarked_legacy_replaced
         new_content = CLAUDE_MD_SECTION.rstrip() + "\n\n" + stripped.lstrip()
@@ -517,7 +563,7 @@ def _read_settings(st_path: Path) -> tuple[dict, int]:
         print(f"[error] {st_path} khong phai JSON hop le ({e}). Sua tay roi chay lai.")
         return {}, 1
 
-    # Validate schema — hooks phai la dict, PostToolUse phai la list
+    # Validate schema — hooks phai la dict, hook event entries phai la list
     if not isinstance(data, dict):
         print(f"[error] {st_path} root phai la object JSON. Sua tay roi chay lai.")
         return {}, 1
@@ -527,6 +573,9 @@ def _read_settings(st_path: Path) -> tuple[dict, int]:
             return {}, 1
         if "PostToolUse" in data["hooks"] and not isinstance(data["hooks"]["PostToolUse"], list):
             print(f"[error] {st_path}: 'hooks.PostToolUse' phai la array. Sua tay roi chay lai.")
+            return {}, 1
+        if "UserPromptSubmit" in data["hooks"] and not isinstance(data["hooks"]["UserPromptSubmit"], list):
+            print(f"[error] {st_path}: 'hooks.UserPromptSubmit' phai la array. Sua tay roi chay lai.")
             return {}, 1
     return data, 0
 
@@ -567,7 +616,7 @@ def merge_settings_json(claude_dir: Path) -> int:
         if e.get("id") == HOOK_ID:
             return has_command
         # fallback: cùng matcher + command (so sánh sau normalize whitespace) → hook cũ chưa có id
-        return (e.get("matcher") == "Edit|Write|NotebookEdit"
+        return (e.get("matcher") in {"Edit|Write|NotebookEdit", "Edit|Write|MultiEdit|NotebookEdit"}
                 and has_command)
 
     def _managed_hook_entry(hook_id: str, matcher: str | None, command: str, *, suppress_output: bool = True) -> dict:
@@ -609,7 +658,7 @@ def merge_settings_json(claude_dir: Path) -> int:
     changed = _upsert_managed(
         post,
         HOOK_ID,
-        _managed_hook_entry(HOOK_ID, "Edit|Write|NotebookEdit", HOOK_REMINDER_CMD, suppress_output=False),
+        _managed_hook_entry(HOOK_ID, "Edit|Write|MultiEdit|NotebookEdit", HOOK_REMINDER_CMD, suppress_output=False),
         _is_existing_hook,
     )
 
@@ -695,6 +744,132 @@ def configure_gemini_mcp(gemini_dir: Path) -> int:
             print(f"[error] Khong ghi duoc Gemini MCP config {path} ({e}).")
             return 1
     print("[ok]   Da cau hinh Gemini/Antigravity MCP agent-harness dung path hien tai")
+    return 0
+
+
+def _antigravity_scratch_shim_text() -> str:
+    root = json.dumps(str(_harness_root()))
+    target = json.dumps(str(Path(_harness_server())))
+    return f'''"""Compatibility shim for Antigravity's old scratch agent-harness path.
+
+The real harness lives in the current source tree. Keep this file tiny so old
+MCP sessions/config caches that still spawn the scratch path do not import the
+obsolete scratch modules.
+"""
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import runpy
+import sys
+from pathlib import Path
+
+HARNESS_ROOT = Path({root})
+TARGET = Path({target})
+SHIM_DIR = Path(__file__).resolve().parent
+
+
+def _require_target() -> None:
+    if not TARGET.is_file():
+        raise FileNotFoundError(f"agent-harness target not found: {{TARGET}}")
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return False
+
+
+def _is_under(path: Path, parent: Path) -> bool:
+    try:
+        resolved = path.resolve()
+        base = parent.resolve()
+        return resolved == base or base in resolved.parents
+    except OSError:
+        return False
+
+
+def _purge_shadow_modules() -> None:
+    for name, module in list(sys.modules.items()):
+        if name in {{__name__, "__main__"}}:
+            continue
+        module_file = getattr(module, "__file__", None)
+        if module_file and _is_under(Path(module_file), SHIM_DIR):
+            sys.modules.pop(name, None)
+
+
+@contextlib.contextmanager
+def _target_import_path():
+    old_path = list(sys.path)
+    blocked = {{SHIM_DIR.resolve(), HARNESS_ROOT.resolve()}}
+    filtered: list[str] = []
+    for entry in old_path:
+        if not entry:
+            continue
+        try:
+            resolved = Path(entry).resolve()
+        except OSError:
+            filtered.append(entry)
+            continue
+        if resolved in blocked:
+            continue
+        filtered.append(entry)
+    sys.path[:] = [str(HARNESS_ROOT)] + filtered
+    _purge_shadow_modules()
+    try:
+        yield
+    finally:
+        sys.path[:] = old_path
+
+
+def _load_target():
+    _require_target()
+    spec = importlib.util.spec_from_file_location("_agent_harness_current_mcp_server", TARGET)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot load agent-harness target: {{TARGET}}")
+    module = importlib.util.module_from_spec(spec)
+    with _target_import_path():
+        spec.loader.exec_module(module)
+    return module
+
+
+if __name__ == "__main__":
+    _require_target()
+    with _target_import_path():
+        runpy.run_path(str(TARGET), run_name="__main__")
+else:
+    _target = _load_target()
+    for _name, _value in vars(_target).items():
+        if not _name.startswith("__"):
+            globals()[_name] = _value
+'''
+
+
+def quarantine_antigravity_scratch_harness(gemini_dir: Path) -> int:
+    scratch_dir = gemini_dir / "antigravity-ide" / "scratch" / "agent-harness"
+    if not scratch_dir.exists():
+        return 0
+    if os.getenv("HARNESS_KEEP_ANTIGRAVITY_SCRATCH_SHIM") == "1":
+        scratch = scratch_dir / "mcp_server.py"
+        try:
+            _atomic_write_text(scratch, _antigravity_scratch_shim_text(), encoding="utf-8")
+        except OSError as e:
+            print(f"[error] Khong ghi duoc Antigravity scratch shim ({e}).")
+            return 1
+        print("[ok]   Da giu Antigravity scratch MCP shim theo HARNESS_KEEP_ANTIGRAVITY_SCRATCH_SHIM=1")
+        return 0
+
+    backup_root = Path.home() / ".agent-harness" / "backups" / "antigravity-scratch"
+    backup_root.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup_dir = backup_root / f"agent-harness-{stamp}-{uuid.uuid4().hex[:6]}"
+    try:
+        scratch_dir.rename(backup_dir)
+    except OSError as e:
+        print(f"[error] Khong quarantine duoc Antigravity scratch agent-harness ({e}). Hay stop Antigravity roi chay lai.")
+        return 1
+    print(f"[ok]   Da quarantine Antigravity scratch agent-harness -> {backup_dir}")
     return 0
 
 
@@ -836,7 +1011,11 @@ def merge_codex_agents(home: Path | None = None) -> int:
                 had_error = True
                 continue
             content, enc = result
-            stripped, replaced = _strip_managed_section(content, CODEX_PROFILE_MARKER)
+            try:
+                stripped, replaced = _strip_managed_section(content, CODEX_PROFILE_MARKER)
+            except ValueError as e:
+                print(f"[warn] {path} co managed marker hong ({e}); preserve user text va append block moi.")
+                stripped, replaced = _preserve_unmatched_managed_marker(content, CODEX_PROFILE_MARKER), False
             stripped, old_managed_replaced = _strip_legacy_harness_section_from_agents(stripped)
             stripped, unmarked_legacy_replaced = _strip_unmarked_legacy_harness_section(stripped)
             replaced = replaced or old_managed_replaced or unmarked_legacy_replaced
@@ -875,7 +1054,8 @@ Có MCP server `agent-harness` (12 model trên 9Router Proxy) hỗ trợ coding.
 - `tool_lifecycle` là source map toàn bộ MCP tools theo phase: session_start, cross_session_coordination, orchestration_loop, preflight_before_code, during_implementation, post_edit_batch, background_watch, final_review, release_gate, memory_docs_ops. Khi phân vân tool nào chạy lúc nào, gọi static tool này trước.
 - **Cross-session coordinator tự động:** đầu session/prompt mới gọi hoặc tin vào heartbeat MCP tự động `session_heartbeat`; trước khi sửa file đã biết rõ scope thì gọi `claim_files(files=[...], task="<prompt>")`; trước `auto_trigger`, `panel_review`, `prod_readiness_gate`, commit hoặc báo xong phải để `conflict_check(files=[...], stage="<phase>")` chạy. Nếu trả `blocked_conflict`, dừng, refresh diff hoặc chờ owner; không tự takeover active owner. `takeover_stale_claim` chỉ dùng khi claim stale rõ ràng. Watcher chỉ ghi event + conflict_check, không claim/merge. Coordinator DB có thể global nhưng scope theo `workspace_id = repo root + git branch`, nên không gộp conflict giữa repo khác nhau.
 - Trước mọi auto tool, đọc runtime profile global. Chọn mode như sau: `off/light/standard/balanced/review` dùng `mode="safe"`; chỉ `heavy`/`max` hoặc prompt hiện tại yêu cầu rõ full/max/prod/release mới dùng `mode="max"`. Không dùng `mode=max` chỉ vì rule cũ hoặc vì tên profile là `balanced`.
-- Khi bắt đầu coding task không tầm thường: gọi `preflight_trigger(task="<prompt>", changed_files=[... nếu đã biết], mode="<safe|max theo profile>")`. Chạy/áp dụng các item `required=true` không bị profile block trước khi code: BA checklist, `ask_codebase`, `consult`, `ui_skill_router`, `hallmark_bridge`, `speckit_bridge`, `bug_repro_guard`.
+- Khi bắt đầu coding task không tầm thường: gọi `preflight_trigger(task="<prompt>", changed_files=[... nếu đã biết], mode="<safe|max theo profile>")`. Chạy/áp dụng các item `required=true` không bị profile block trước khi code: `ba_discovery`, `market_research_advisor`, `ask_codebase`, `consult`, `ui_skill_router`, `hallmark_bridge`, `speckit_bridge`, `bug_repro_guard`.
+- BA discovery là gate thật, không chỉ checklist. Nếu `ba_discovery.status="needs_clarification"` thì dừng hỏi user các `blocking_questions`; không tự research thị trường, không tự spec/code theo acronym/domain mơ hồ. Ví dụ mọi prompt kiểu "catalog cho EMS/CRM/CMS/..." mà thiếu ngành/company type/user role phải hỏi rõ domain trước. Chỉ chạy `market_research_advisor` sau khi BA đủ context hoặc user đã cung cấp `company_type`/`target_users`/`known_domain`.
 - Khi user đưa prompt coding task có nhiều bước hoặc không xong ngay bằng một edit nhỏ: chỉ gọi `goal_autopilot` với `mode="init"` và `goal="<nguyên prompt user>"` khi profile cho phép goal automation. Nếu hook đã báo `Harness goal lifecycle ... status=initialized_static/existing_active`, dùng active goal đó ngay và không init trùng. Làm từng part theo thứ tự; sau mỗi batch edit, gọi `auto_trigger` bằng mode được profile cho phép, rồi gọi `goal_supervisor(last_checks=<auto_trigger result>, changed_files=[...], diff="<nếu có>")` để lấy next_action cứng: `continue_part`, `run_check`, `run_final`, `blocked_ask_user`, hoặc `complete`.
 - Khi user muốn nhập prompt trực tiếp cho harness tự lái từ đầu đến cuối, hoặc nói "không phụ thuộc client tự gọi tool": dùng `goal_runner(prompt="<nguyên prompt>", mode="<safe|max theo profile>")`. Tool này tự init goal, gọi agent CLI nếu có, chạy `auto_trigger`, hỏi `goal_supervisor`, rồi final qua `prod_readiness_gate` khi phù hợp.
 - Khi user hỏi "đã kiểm tra chưa", "bảo mật đầy đủ chưa", "harness/git/CI đã chạy chưa", "đã nạp chưa", "harness ổn chưa", cài qua agent nào, MCP config có drift không, context có đủ/tiết kiệm không, hoặc cần benchmark/resume: phải chủ động gọi `preflight_trigger` hoặc chạy trực tiếp gói static phù hợp trước khi trả lời. Security/git/harness audit tối thiểu gồm `secret_scanner`, `env_parity_checker`, `config_security_audit`, `ci_pipeline_validator`, `provenance_checker`, `harness_doctor`, `adapter_parity_doctor`, và `auto_trigger(stage="final", mode="safe")` khi profile cho phép; ops tools khác gồm `install_manifest`, `mcp_inventory`, `context_budget`, `context_auditor`, `ask_codebase_health`, `goal_runner_control`, `run_ledger`, `policy_profile`, `agent_adapters`, `benchmark_runner`, `patch_safety_check`.
@@ -989,7 +1169,11 @@ def merge_gemini_md(gemini_dir: Path) -> int:
         if result is None:
             return 1
         content, enc = result
-        stripped, replaced = _strip_managed_section(content, GEMINI_MARKER)
+        try:
+            stripped, replaced = _strip_managed_section(content, GEMINI_MARKER)
+        except ValueError as e:
+            print(f"[warn] GEMINI.md co managed marker hong ({e}); preserve user text va append block moi.")
+            stripped, replaced = _preserve_unmatched_managed_marker(content, GEMINI_MARKER), False
         stripped, unmarked_legacy_replaced = _strip_unmarked_legacy_harness_section(stripped)
         replaced = replaced or unmarked_legacy_replaced
         new_content = GEMINI_MD_SECTION.rstrip() + "\n\n" + stripped.lstrip()
@@ -1025,6 +1209,7 @@ def _merge_all(home: Path | None = None) -> int:
     steps.extend([
         lambda: merge_gemini_md(gemini_dir),
         lambda: configure_gemini_mcp(gemini_dir),
+        lambda: quarantine_antigravity_scratch_harness(gemini_dir),
     ])
     had_error = False
     for step in steps:

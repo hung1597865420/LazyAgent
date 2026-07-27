@@ -3,15 +3,19 @@
 ## Kết luận: **🟢 APPROVE**
 
 ### Tóm tắt:
-Panel không tìm thấy issue nào.
+3 findings (deduped locally — integrity synthesis unavailable).
 
 ## Chi tiết các Findings
 
-✅ Không tìm thấy lỗi nào!
+| Tập tin | Dòng | Mức độ | Nhóm | Lỗi phát hiện | Gợi ý sửa lỗi | Phát hiện bởi |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| mcp_server.py | 64 | MEDIUM | secrets | Trace redaction misses common JSON/YAML quoted secret keys. With HARNESS_MCP_TRACE=1, any MCP call whose traced message contains a quoted key such as {"password":"hunter2"}, {"apiKey":"abcd"}, or {"token":"abcd"} will be written verbatim to .harness_mcp_trace.log because the regex only matches unquoted key[:=]value forms. Attack vector: a user/tool passes credentials in JSON-shaped args/context; another local process/user with access to the workspace reads .harness_mcp_trace.log and recovers the secret. | Extend the redaction regex to handle optional quoted keys and optional whitespace after separators, preserving valid JSON shape where possible. Example:<br>_TRACE_SECRET_PATTERNS = (<br>    (<br>        re.compile(r"(?i)(['\"]?)([A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?key|secret|token|credential|password|passwd|pwd)[A-Za-z0-9_.-]*)(\1)\s*[:=]\s*(?:'[^']*'|\"[^\"]*\"|[^'\"\s;&|,}]+)"),<br>        r"\1\2\3: [REDACTED]",<br>    ),<br>    (re.compile(r"\b(?:sk-(?:proj-|ant-api03-)?[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})\b"), "[REDACTED_TOKEN]"),<br>    (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{6,}"), "Bearer [REDACTED]"),<br>)<br>Also add unit tests for JSON forms like {"password":"hunter2"}, 'api_key = abc', and Bearer tokens. | security |
+| mcp_server.py | 84 | MEDIUM | race_condition | With HARNESS_MCP_TRACE=1 on Windows or any platform without os.O_NOFOLLOW, a local workspace process can race `_mcp_trace`: create a normal `.harness_mcp_trace.log` so `path.exists() and path.is_symlink()` is false, then replace it with a symlink/junction before `os.open()` at line 89. Scenario: workspace is attacker-writable; attacker loops deleting `.harness_mcp_trace.log` and creating it as a symlink to another same-user file while MCP emits trace messages. The code can append trace contents outside the workspace despite the pre-check. | Make trace file creation/opening atomic on platforms without O_NOFOLLOW: either disable trace writing when O_NOFOLLOW is unavailable, or open a newly created regular file with exclusive creation and validate final path/file attributes after open. On Windows, use Win32 CreateFile with FILE_FLAG_OPEN_REPARSE_POINT / reject FILE_ATTRIBUTE_REPARSE_POINT, or write only inside a private 0700/owner-only trace directory created and validated once. Test case: monkeypatch `hasattr(os, 'O_NOFOLLOW')` false, replace the trace path with a symlink between `is_symlink()` and `os.open()`, assert `_mcp_trace()` does not write to the symlink target. | tester |
+| mcp_server.py | 82 | LOW | assumption | If `_active_workspace()` resolves to a symlinked workspace path, trace output is written to the symlink target rather than the logical workspace. Concrete scenario: `CLAUDE_PROJECT_DIR=/tmp/ws-link` where `/tmp/ws-link -> /tmp/other-project`; with `HARNESS_MCP_TRACE=1`, `_mcp_trace('hello')` writes `/tmp/other-project/.harness_mcp_trace.log`. This surprises callers expecting trace artifacts to stay under the configured workspace path and can mix traces across workspaces that share a symlink target. | Decide and document whether traces are keyed by logical workspace path or resolved physical path. If logical isolation is intended, reject symlinked workspace roots or resolve and compare against an allowed canonical workspace root before writing. Test case: create two symlinks to the same temp dir, set active workspace to each, emit traces, and assert the expected isolation/merge behavior. | tester |
 
 ## Chi tiết cuộc họp Panel
 | Agent Role | Model sử dụng | Trạng thái | Thời gian phản hồi |
 | :--- | :--- | :--- | :--- |
-| REVIEWER | cx/gpt-5.5-review | ✅ | 8.92s |
-| SECURITY | cx/gpt-5.5-review | ✅ | 5.67s |
-| TESTER | cx/gpt-5.5 | ✅ | 10.64s |
+| REVIEWER | cx/gpt-5.5-review | ✅ | 19.79s |
+| SECURITY | cx/gpt-5.5-review | ✅ | 24.20s |
+| TESTER | cx/gpt-5.5 | ✅ | 34.01s |

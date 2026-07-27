@@ -51,7 +51,7 @@
       ]
     },
     "antigravity": {
-      "description": "Antigravity IDE MCP config; rules are shared through ~/.gemini/GEMINI.md.",
+      "description": "Antigravity IDE MCP config plus legacy scratch-cache quarantine and Windows bash-safe Claude hook command via PowerShell EncodedCommand; rules are shared through ~/.gemini/GEMINI.md.",
       "required_files": [
         "~/.gemini/GEMINI.md",
         "~/.gemini/antigravity-ide/mcp_config.json"
@@ -59,6 +59,7 @@
       "modules": [
         "runtime-rules",
         "mcp-config",
+        "antigravity-scratch-quarantine",
         "graph-review",
         "coordination",
         "lessons"
@@ -74,6 +75,10 @@
       "description": "MCP server entry pointing each client at this repo's mcp_server.py.",
       "cost": "static"
     },
+    "antigravity-scratch-quarantine": {
+      "description": "Quarantines stale Antigravity scratch copies at ~/.gemini/antigravity-ide/scratch/agent-harness so new sessions spawn the current repo mcp_server.py instead of an obsolete cached server. Set HARNESS_KEEP_ANTIGRAVITY_SCRATCH_SHIM=1 only for explicit legacy debugging.",
+      "cost": "static"
+    },
     "graph-review": {
       "description": "CRG-lite static graph review tools: minimal context, changed-symbol blast radius, risk/test gaps, graph health.",
       "cost": "static"
@@ -83,7 +88,7 @@
       "cost": "static-plus-db"
     },
     "hooks": {
-      "description": "Client hook bridge for profile injection, edit events, and lesson capture where the client supports hooks.",
+      "description": "Client hook bridge for profile injection, edit events, and lesson capture where the client supports hooks. On Windows, merge_settings.py renders Claude hook commands through PowerShell EncodedCommand so Antigravity/bash does not corrupt backslash paths.",
       "cost": "background-safe"
     },
     "lessons": {

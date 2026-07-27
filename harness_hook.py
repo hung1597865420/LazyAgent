@@ -35,7 +35,8 @@ def _configure_stdout() -> None:
 
 def _payload() -> dict:
     try:
-        data = json.load(sys.stdin)
+        raw = sys.stdin.buffer.read()
+        data = json.loads(raw.decode("utf-8", errors="replace") or "{}")
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}

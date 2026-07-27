@@ -51,6 +51,7 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
         "purpose": "Clarify product/BA/spec/context/architecture decisions early.",
         "tools": [
             "preflight_trigger", "workflow_router", "integration_router",
+            "ba_discovery", "market_research_advisor",
             "ui_skill_router", "hallmark_bridge", "speckit_bridge",
             "bug_repro_guard", "graph_minimal_context", "semantic_search",
             "ask_codebase_health", "index_codebase", "ask_codebase", "consult",
@@ -144,6 +145,7 @@ WATCHER_ALLOWED_TOOLS = {
 
 WATCHER_BLOCKED_TOOLS = {
     "preflight_trigger", "workflow_router", "integration_router", "ui_skill_router",
+    "ba_discovery", "market_research_advisor",
     "hallmark_bridge", "speckit_bridge", "ask_codebase", "consult",
     "alt_implementation", "panel_review", "prod_readiness_gate",
     "goal_runner", "goal_autopilot", "goal_supervisor", "quick_task",
@@ -155,7 +157,9 @@ LLM_PREFLIGHT_TOOLS = {"ask_codebase", "consult", "alt_implementation"}
 FEATURE_WORDS = {
     "feature", "product", "workflow", "screen", "flow", "module", "api",
     "auth", "dashboard", "upload", "payment", "realtime", "new", "spec",
+    "system", "management", "catalog", "catalogue", "registry", "inventory",
     "tính năng", "luồng", "màn", "nghiệp vụ", "thiết kế",
+    "hệ thống", "he thong", "quản lý", "quan ly", "danh mục", "danh muc",
 }
 UI_WORDS = {"ui", "ux", "frontend", "component", "layout", "css", "jsx", "tsx", "screen", "design", "redesign"}
 DEBUG_WORDS = {"bug", "debug", "traceback", "exception", "crash", "500", "regression", "lỗi", "fail"}
@@ -310,6 +314,12 @@ def preflight_trigger(
     add("workflow_router", "Classify BA/spec/debug/review workflow before planning.", args={"task": task or "", "changed_files": files})
     add("integration_router", "Classify Hallmark/UI Skills/Spec Kit bridges before planning.", args={"task": task or "", "changed_files": files})
 
+    workflow_names = {str(route.get("name")) for route in workflow.get("routes", []) if isinstance(route, dict)}
+    if _has_any(text, FEATURE_WORDS) or "ba_discovery" in workflow_names:
+        add("ba_discovery", "Create a concrete BA brief and ask blocking domain/company/user questions before research/spec/code.", args={"task": task or "", "changed_files": files}, required=True)
+    if "market_research_advisor" in workflow_names:
+        add("market_research_advisor", "Prepare market research only after BA context is specific enough; otherwise ask clarification first.", args={"task": task or "", "changed_files": files}, required=True)
+
     broad_or_multifile = len(files) > 1 or _has_any(text, FEATURE_WORDS | REFACTOR_WORDS)
     if broad_or_multifile:
         add("graph_minimal_context", "Get cheap graph context before expensive codebase Q&A.", args={"changed_files": files}, required=False)
@@ -317,8 +327,8 @@ def preflight_trigger(
     elif files:
         add("semantic_search", "Single/small-file task: local symbol search is enough before reading exact lines.", args={"query": task or files[0]})
 
-    if _has_any(text, FEATURE_WORDS) or any(route.get("name") == "ba_discovery" for route in workflow.get("routes", [])):
-        add("workflow_router", "BA discovery must happen before spec/tickets/code; use returned BA checklist.", args={"task": task or "", "changed_files": files}, required=True)
+    if _has_any(text, FEATURE_WORDS) or "ba_discovery" in workflow_names:
+        add("workflow_router", "BA discovery must happen before spec/tickets/code; use returned workflow route as a checklist fallback.", args={"task": task or "", "changed_files": files}, required=True)
         add("speckit_bridge", "Read spec state/snapshot before implementing feature workflow.", args={"action": "snapshot", "task": task or ""}, required=False)
 
     if _is_ui(files, text):

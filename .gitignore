@@ -19,6 +19,7 @@ __pycache__/
 .harness_*.log.*
 .harness_*.pid
 .harness_*.lock
+.harness_goal_state.json
 .harness_ast_graph.json
 .harness_schema_baseline.json
 

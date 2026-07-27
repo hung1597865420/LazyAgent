@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+import base64
 import re
+import shlex
 import shutil
 import sqlite3
 import sys
@@ -27,6 +29,7 @@ from .orchestrator import ORCH_FILE, orchestrate
 from .goal import load_goal_state
 from .runner import RUNNER_LOCK_FILE, _read_lock
 from .workspace_context import workspace_scope
+from runtime_flags import load_feature_flags
 
 LEDGER_FILE = ".harness_run_ledger.jsonl"
 INSTALL_MANIFEST_FILE = "harness.install.json"
@@ -113,7 +116,7 @@ def _read_text_safe(path: Path, max_bytes: int = 2_000_000) -> str:
 
 
 def _read_json_safe(path: Path) -> dict[str, Any]:
-    text = _read_text_safe(path)
+    text = _read_text_safe(path, max_bytes=10_000_000)
     if not text.strip():
         return {}
     try:
@@ -151,15 +154,63 @@ def _file_budget(path: Path, label: str, category: str) -> dict[str, Any]:
     }
 
 
-def _redact_value(value: Any) -> Any:
+_SECRET_KEY_RE = r"(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|secret(?:[_-]?access[_-]?key)?|token|credential|password|passwd|pwd)"
+_SECRET_TEXT_PATTERNS = (
+    (re.compile(rf"(?i)(--?[A-Za-z0-9_.-]*{_SECRET_KEY_RE}[A-Za-z0-9_.-]*\b\s*=\s*)(?:'[^']*'|\"[^\"]*\"|[^'\"\s;&|]+)"), r"\1[REDACTED]"),
+    (re.compile(rf"(?i)(--?[A-Za-z0-9_.-]*{_SECRET_KEY_RE}[A-Za-z0-9_.-]*\b\s+)(?:'[^']*'|\"[^\"]*\"|[^'\"\s;&|]+)"), r"\1[REDACTED]"),
+    (re.compile(rf"(?i)\b([A-Za-z0-9_.-]*{_SECRET_KEY_RE}[A-Za-z0-9_.-]*)\b\s*[:=]\s*(?:'[^']*'|\"[^\"]*\"|[^'\"\s;&|]+)"), r"\1=[REDACTED]"),
+    (re.compile(r"(?i)\bAuthorization\s*:\s*Bearer\s+[A-Za-z0-9._~+/=-]+"), "Authorization: Bearer [REDACTED]"),
+    (re.compile(r"(?i)\bAuthorization\s*[:=]\s*(?:Bearer\s+)?(?:'[^']*'|\"[^\"]*\"|[^'\"\s;&|]+)"), "Authorization=[REDACTED]"),
+    (re.compile(r"(?i)(--?(?:api[_-]?key|token|secret|password)\b\s*(?:=\s*)?)(?:'[^']*'|\"[^\"]*\"|[^'\"\s;&|]+)"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)\b(api[_-]?key|token|secret|password)\b\s*[:=]\s*(?:'[^']*'|\"[^\"]*\"|[^'\"\s;&|]+)"), r"\1=[REDACTED]"),
+    (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{6,}"), "Bearer [REDACTED]"),
+    (re.compile(r"\b(?:sk-(?:proj-|ant-api03-)?[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@"), r"\1[REDACTED]@"),
+)
+
+
+def _redact_secret_text(text: str) -> str:
+    redacted = text
+    for pattern, replacement in _SECRET_TEXT_PATTERNS:
+        redacted = pattern.sub(replacement, redacted)
+    return redacted
+
+
+def _redact_value(value: Any, _seen: set[int] | None = None) -> Any:
+    if _seen is None:
+        _seen = set()
     if isinstance(value, str):
-        text = _display_path(value)
+        text = _redact_secret_text(_display_path(value))
         return text[:4000]
     if isinstance(value, list):
-        return [_redact_value(item) for item in value[:200]]
+        marker = id(value)
+        if marker in _seen:
+            return "<cycle>"
+        _seen.add(marker)
+        try:
+            return [_redact_value(item, _seen) for item in value[:200]]
+        finally:
+            _seen.discard(marker)
     if isinstance(value, dict):
-        return {str(k)[:120]: _redact_value(v) for k, v in value.items()}
-    return value
+        marker = id(value)
+        if marker in _seen:
+            return "<cycle>"
+        _seen.add(marker)
+        try:
+            redacted: dict[str, Any] = {}
+            for k, v in value.items():
+                raw_key = str(k)
+                clean_key = _redact_secret_text(_display_path(raw_key))[:120]
+                if re.search(_SECRET_KEY_RE, raw_key, re.IGNORECASE) or re.search(r"(?i)authorization", raw_key):
+                    redacted[clean_key] = "[REDACTED]"
+                else:
+                    redacted[clean_key] = _redact_value(v, _seen)
+            return redacted
+        finally:
+            _seen.discard(marker)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return _redact_secret_text(_display_path(str(value)))[:4000]
 
 
 def append_run_ledger(entry: dict[str, Any]) -> None:
@@ -245,9 +296,11 @@ async def run_ledger(limit: int = 20) -> dict[str, Any]:
     }
 
 
-async def policy_profile(profile: str = "balanced") -> dict[str, Any]:
+async def policy_profile(profile: str | None = None) -> dict[str, Any]:
     """Return policy profile defaults for runner/check intensity."""
-    key = (profile or "balanced").strip().lower()
+    flags = load_feature_flags(_get_active_workspace())
+    active_profile = str(flags.get("profile") or "balanced").strip().lower() or "balanced"
+    key = str(profile if profile is not None else active_profile).strip().lower()
     if key not in POLICY_PROFILES:
         return {"error": "invalid_argument", "detail": f"profile must be one of: {', '.join(POLICY_PROFILES)}"}
     raw_settings = POLICY_PROFILES[key]
@@ -257,6 +310,7 @@ async def policy_profile(profile: str = "balanced") -> dict[str, Any]:
     return {
         "status": "completed",
         "profile": canonical,
+        "active_profile": active_profile,
         "requested_profile": key,
         "settings": settings,
         "profiles": POLICY_PROFILES,
@@ -565,10 +619,42 @@ def _parse_toml_value(raw: str) -> Any:
     return raw
 
 
+def _codex_server_row(name: str, cfg: dict[str, Any], source: Path) -> dict[str, Any]:
+    args = cfg.get("args") if isinstance(cfg.get("args"), list) else []
+    env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
+    return {
+        "name": str(name),
+        "harness": "codex",
+        "source": _display_path(str(source)),
+        "transport": str(cfg.get("transport") or ("http" if cfg.get("url") else "stdio")),
+        "command": str(cfg.get("command") or ""),
+        "args": [str(arg) for arg in args],
+        "url": str(cfg.get("url") or ""),
+        "enabled": cfg.get("disabled") is not True,
+        "env_keys": sorted(str(key) for key in env.keys()),
+        "has_secrets": bool(env),
+    }
+
+
 def _extract_codex_mcp_servers(path: Path) -> list[dict[str, Any]]:
     text = _read_text_safe(path)
     if not text:
         return []
+    try:
+        import tomllib
+
+        parsed = tomllib.loads(text)
+        servers = parsed.get("mcp_servers") if isinstance(parsed, dict) else {}
+        if isinstance(servers, dict):
+            rows = [
+                _codex_server_row(str(name), cfg, path)
+                for name, cfg in sorted(servers.items())
+                if isinstance(cfg, dict)
+            ]
+            if rows:
+                return rows
+    except Exception:
+        pass
     rows = []
     pattern = re.compile(r'(?ms)^\s*\[mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_.-]+))\]\s*\n(.*?)(?=^\s*\[|\Z)')
     for match in pattern.finditer(text):
@@ -581,20 +667,7 @@ def _extract_codex_mcp_servers(path: Path) -> list[dict[str, Any]]:
                 continue
             key, value = clean.split("=", 1)
             cfg[key.strip()] = _parse_toml_value(value)
-        args = cfg.get("args") if isinstance(cfg.get("args"), list) else []
-        env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
-        rows.append({
-            "name": str(name),
-            "harness": "codex",
-            "source": _display_path(str(path)),
-            "transport": str(cfg.get("transport") or ("http" if cfg.get("url") else "stdio")),
-            "command": str(cfg.get("command") or ""),
-            "args": [str(arg) for arg in args],
-            "url": str(cfg.get("url") or ""),
-            "enabled": cfg.get("disabled") is not True,
-            "env_keys": sorted(str(key) for key in env.keys()),
-            "has_secrets": bool(env),
-        })
+        rows.append(_codex_server_row(name, cfg, path))
     return rows
 
 
@@ -625,6 +698,191 @@ def _all_mcp_servers() -> list[dict[str, Any]]:
         else:
             servers.extend(_extract_json_mcp_servers(path, harness))
     return servers
+
+
+def _antigravity_scratch_dir() -> Path:
+    return Path.home() / ".gemini" / "antigravity-ide" / "scratch" / "agent-harness"
+
+
+def _first_mcp_server_arg(command_line: str) -> str:
+    try:
+        tokens = shlex.split(command_line, posix=(os.name != "nt"))
+    except ValueError:
+        tokens = re.findall(r'"[^"]+"|\'[^\']+\'|\S+', command_line)
+    for idx, token in enumerate(tokens):
+        clean = str(token).strip().strip('"').strip("'")
+        prev = str(tokens[idx - 1]).strip() if idx > 0 else ""
+        if re.search(r"(?i)^--?(note|comment|description|message|focus|label|name)$", prev):
+            continue
+        if clean.replace("\\", "/").lower().endswith("mcp_server.py"):
+            return clean
+    return ""
+
+
+def _compare_path_text(value: str | Path) -> str:
+    text = str(value).replace("\\", "/")
+    return text.lower() if os.name == "nt" else text
+
+
+def _classify_mcp_process(pid: Any, name: Any, command_line: str, executable: str = "", cwd: str = "") -> dict[str, Any]:
+    expected_path = HARNESS_SERVER_FILE.resolve()
+    normalized = command_line.replace("\\", "/").lower()
+    executable_norm = _compare_path_text(executable)
+    cwd_text = str(cwd or "")
+    cwd_norm = _compare_path_text(cwd_text)
+    first_mcp = _first_mcp_server_arg(command_line)
+    has_mcp_server = bool(first_mcp)
+    scratch_dir_norm = _compare_path_text(_antigravity_scratch_dir())
+    scratch = executable_norm == scratch_dir_norm or executable_norm.startswith(scratch_dir_norm + "/")
+    scratch = scratch or cwd_norm == scratch_dir_norm or cwd_norm.startswith(scratch_dir_norm + "/")
+    current_repo = False
+    relative_mcp = bool(first_mcp and not Path(first_mcp).is_absolute())
+    if first_mcp:
+        try:
+            candidate = Path(first_mcp)
+            if not candidate.is_absolute() and cwd_text:
+                candidate = Path(cwd_text) / candidate
+            candidate_norm = _compare_path_text(candidate.resolve())
+            if candidate.resolve() == expected_path and (not relative_mcp or cwd_text):
+                current_repo = True
+        except (OSError, RuntimeError):
+            candidate_norm = _compare_path_text(first_mcp)
+            expected_norm = _compare_path_text(expected_path)
+            current_repo = not relative_mcp and candidate_norm == expected_norm
+        scratch = scratch or candidate_norm == scratch_dir_norm or candidate_norm.startswith(scratch_dir_norm + "/")
+    ambiguous = has_mcp_server and not current_repo and not scratch
+    ambiguous_reason = "relative_path_unknown_cwd" if ambiguous and relative_mcp and not cwd_text else ("unknown_mcp_server_path" if ambiguous else "")
+    return {
+        "pid": pid,
+        "name": name,
+        "scratch": scratch,
+        "current_repo": current_repo,
+        "ambiguous": ambiguous,
+        "ambiguous_reason": ambiguous_reason,
+        "cwd": _display_path(cwd_text) if cwd_text else "",
+        "command": _redact_secret_text(_display_path(command_line)),
+    }
+
+
+def _runtime_mcp_processes() -> dict[str, Any]:
+    processes: list[dict[str, Any]] = []
+    if os.name == "nt":
+        ps = (
+            "$needle = 'mcp_' + 'server.py'; "
+            "Get-CimInstance Win32_Process | "
+            "Where-Object { ($_.Name -in @('python.exe','pythonw.exe','cmd.exe','node.exe')) -and "
+            "$_.CommandLine -and ($_.CommandLine -like \"*$needle*\") } | "
+            "Select-Object ProcessId,Name,CommandLine,ExecutablePath | ConvertTo-Json -Compress"
+        )
+        rc, out, err = _run_cmd_safe(["powershell", "-NoProfile", "-Command", ps], cwd=str(HARNESS_ROOT), timeout=8)
+        if rc != 0:
+            return {"status": "error", "error": err or out, "processes": []}
+        if out.strip():
+            try:
+                data = json.loads(out)
+                rows = data if isinstance(data, list) else [data]
+            except json.JSONDecodeError:
+                rows = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                processes.append(_classify_mcp_process(
+                    row.get("ProcessId"),
+                    row.get("Name"),
+                    str(row.get("CommandLine") or ""),
+                    str(row.get("ExecutablePath") or ""),
+                ))
+    else:
+        rc, out, err = _run_cmd_safe(["ps", "-eo", "pid=,comm=,args="], cwd=str(HARNESS_ROOT), timeout=8)
+        if rc != 0:
+            return {"status": "error", "error": err or out, "processes": []}
+        for line in out.splitlines():
+            if "mcp_server.py" not in line:
+                continue
+            parts = line.strip().split(None, 2)
+            if len(parts) < 3:
+                continue
+            cwd = ""
+            try:
+                cwd = os.readlink(f"/proc/{int(parts[0])}/cwd")
+            except (OSError, ValueError, TypeError):
+                cwd = ""
+            processes.append(_classify_mcp_process(parts[0], parts[1], parts[2], cwd=cwd))
+    return {
+        "status": "completed",
+        "process_count": len(processes),
+        "scratch_process_count": sum(1 for item in processes if item.get("scratch")),
+        "current_repo_process_count": sum(1 for item in processes if item.get("current_repo")),
+        "ambiguous_process_count": sum(1 for item in processes if item.get("ambiguous")),
+        "unresolved_relative_process_count": sum(1 for item in processes if item.get("ambiguous_reason") == "relative_path_unknown_cwd"),
+        "processes": processes,
+        "note": (
+            "Multiple current-repo MCP processes can be normal when several agent sessions are open. "
+            "Scratch or ambiguous mcp_server.py processes are stale/suspicious and should be stopped/quarantined."
+        ),
+    }
+
+
+def _antigravity_runtime_record() -> dict[str, Any]:
+    scratch = _antigravity_scratch_dir()
+    runtime = _runtime_mcp_processes()
+    scratch_present = scratch.exists() or scratch.is_symlink()
+    issues: list[str] = []
+    advisory_issues: set[str] = set()
+    if runtime.get("status") != "completed":
+        issues.append(f"Antigravity runtime MCP process scan failed: {runtime.get('error') or 'unknown error'}")
+    if scratch_present:
+        issues.append(
+            "Antigravity legacy scratch agent-harness directory exists; run python merge_settings.py to quarantine it"
+        )
+    if int(runtime.get("scratch_process_count") or 0) > 0:
+        issues.append(
+            "Antigravity is running stale scratch MCP process(es); stop the hanging run/restart Antigravity so it respawns from repo mcp_server.py"
+        )
+    ambiguous_count = int(runtime.get("ambiguous_process_count") or 0)
+    if ambiguous_count > 0:
+        unresolved_relative = int(runtime.get("unresolved_relative_process_count") or 0)
+        issue = (
+            f"{ambiguous_count} mcp_server.py process(es) could not be resolved to the current repo or known Antigravity scratch path; "
+            "stop/restart the owning agent session before trusting Antigravity MCP runtime"
+        )
+        issues.append(issue)
+        if ambiguous_count == unresolved_relative and not scratch_present and int(runtime.get("scratch_process_count") or 0) == 0:
+            advisory_issues.add(issue)
+    repo_process_count = int(runtime.get("current_repo_process_count") or 0)
+    if repo_process_count > 3:
+        issue = (
+            f"{repo_process_count} current-repo MCP server processes are alive; this is expected only with many open agent sessions, "
+            "otherwise restart stale sessions or kill only mcp_server.py processes"
+        )
+        issues.append(issue)
+        advisory_issues.add(issue)
+    status = "ok"
+    if issues:
+        status = "warning" if all(issue in advisory_issues for issue in issues) else "error"
+    return {
+        "target": "antigravity-runtime-cache",
+        "rules_file": _display_path(str(Path.home() / ".gemini" / "GEMINI.md")),
+        "rules_ok": True,
+        "mcp_ok": (
+            runtime.get("status") == "completed"
+            and runtime.get("scratch_process_count") == 0
+            and (
+                runtime.get("ambiguous_process_count") == 0
+                or (
+                    runtime.get("ambiguous_process_count") == runtime.get("unresolved_relative_process_count")
+                    and not scratch_present
+                )
+            )
+            and not scratch_present
+        ),
+        "server": {},
+        "status": status,
+        "scratch_dir": _display_path(str(scratch)),
+        "scratch_dir_exists": scratch_present,
+        "runtime_mcp_processes": _redact_value(runtime),
+        "issues": issues,
+    }
 
 
 async def mcp_inventory(fragmented_only: bool = False) -> dict[str, Any]:
@@ -660,6 +918,7 @@ async def mcp_inventory(fragmented_only: bool = False) -> dict[str, Any]:
         },
         "fragmentation": fragmentation,
         "servers": _redact_value(visible_servers),
+        "runtime_mcp_processes": _redact_value(_runtime_mcp_processes()),
         "note": "Secret values are never returned; only env key names are listed.",
     }
 
@@ -670,16 +929,14 @@ def _path_mentions_current_server(values: list[str]) -> bool:
         text = str(value).strip().strip('"').strip("'")
         if not text:
             continue
-        candidate = Path(text)
+        candidate = _expand_user_path(text)
         if candidate.name.lower() != "mcp_server.py":
             continue
         try:
-            if candidate.exists() and candidate.resolve() == expected:
+            if candidate.resolve(strict=False) == expected:
                 return True
-        except OSError:
+        except (OSError, RuntimeError):
             pass
-        if text.replace("\\", "/").endswith(str(expected).replace("\\", "/")):
-            return True
     return False
 
 
@@ -737,6 +994,66 @@ PROACTIVE_AUDIT_REQUIRED_TOOLS = {
 }
 
 
+def _command_available(command: str) -> bool:
+    return bool(shutil.which(command))
+
+
+def _claude_process_reload_status(home: Path) -> dict[str, Any]:
+    watched_files = [
+        home / ".claude" / "settings.json",
+        home / ".claude" / "CLAUDE.md",
+        home / ".claude" / "claude_mcp_config.json",
+        home / ".claude" / ".harness_rules_version",
+    ]
+    latest_mtime = 0.0
+    latest_file = ""
+    for path in watched_files:
+        try:
+            if path.exists():
+                mtime = path.stat().st_mtime
+                if mtime > latest_mtime:
+                    latest_mtime = mtime
+                    latest_file = _display_path(str(path))
+        except OSError:
+            continue
+    processes: list[dict[str, Any]] = []
+    restart_recommended = False
+    if os.name == "nt":
+        ps = (
+            "Get-Process claude -ErrorAction SilentlyContinue | "
+            "Select-Object Id,StartTime | ConvertTo-Json -Compress"
+        )
+        rc, out, _err = _run_cmd_safe(["powershell", "-NoProfile", "-Command", ps], cwd=str(HARNESS_ROOT), timeout=8)
+        if rc == 0 and out.strip():
+            try:
+                data = json.loads(out)
+                rows = data if isinstance(data, list) else [data]
+            except json.JSONDecodeError:
+                rows = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                start_raw = str(row.get("StartTime") or "")
+                start_ts = 0.0
+                match = re.search(r"/Date\((\d+)", start_raw)
+                if match:
+                    start_ts = int(match.group(1)) / 1000.0
+                stale = bool(latest_mtime and start_ts and start_ts < latest_mtime)
+                restart_recommended = restart_recommended or stale
+                processes.append({
+                    "pid": row.get("Id"),
+                    "start_time": start_raw,
+                    "started_before_latest_harness_config": stale,
+                })
+    return {
+        "processes": processes,
+        "latest_config_file": latest_file,
+        "latest_config_mtime": latest_mtime,
+        "restart_recommended": restart_recommended,
+        "note": "Restart Claude Code/new session when a claude process started before the latest hook/rule/MCP config.",
+    }
+
+
 def _claude_hook_status(home: Path) -> dict[str, Any]:
     settings_path = home / ".claude" / "settings.json"
     settings = _read_json_safe(settings_path)
@@ -744,14 +1061,37 @@ def _claude_hook_status(home: Path) -> dict[str, Any]:
     prompt_specs = _hook_specs(settings, "UserPromptSubmit")
     post_commands = _hook_commands(settings, "PostToolUse")
     expected_hook = str(HARNESS_ROOT / "harness_hook.py").replace("\\", "/")
-    prompt_ok = any("harness_hook.py" in cmd and expected_hook in cmd.replace("\\", "/") for cmd in prompt_commands)
+
+    def hook_command_text(command: object) -> str:
+        text = str(command or "")
+        match = re.search(r"(?i)-EncodedCommand\s+([A-Za-z0-9+/=]+)", text)
+        if match:
+            encoded = match.group(1)
+            if len(encoded) > 65_536:
+                return text + "\n[decoded EncodedCommand omitted: payload too large]"
+            try:
+                decoded = base64.b64decode(encoded).decode("utf-16le", errors="replace")
+                text += "\n" + decoded
+            except Exception:
+                pass
+        return text
+
+    prompt_ok = any(
+        "harness_hook.py" in hook_command_text(cmd)
+        and expected_hook in hook_command_text(cmd).replace("\\", "/")
+        for cmd in prompt_commands
+    )
     prompt_unsuppressed_ok = any(
-        "harness_hook.py" in str(spec.get("command") or "")
-        and expected_hook in str(spec.get("command") or "").replace("\\", "/")
+        "harness_hook.py" in hook_command_text(spec.get("command"))
+        and expected_hook in hook_command_text(spec.get("command")).replace("\\", "/")
         and spec.get("suppressOutput") is False
         for spec in prompt_specs
     )
-    post_lesson_ok = any("harness_hook.py" in cmd and expected_hook in cmd.replace("\\", "/") for cmd in post_commands)
+    post_lesson_ok = any(
+        "harness_hook.py" in hook_command_text(cmd)
+        and expected_hook in hook_command_text(cmd).replace("\\", "/")
+        for cmd in post_commands
+    )
     post_profile_ok = any("runtime profile" in cmd.lower() and "mode theo profile" in cmd.lower() for cmd in post_commands)
     post_reminder_unsuppressed_ok = any(
         "runtime profile" in str(spec.get("command") or "").lower()
@@ -814,6 +1154,7 @@ def _claude_hook_status(home: Path) -> dict[str, Any]:
         "audit_probe_ok": audit_probe_ok,
         "audit_probe_excerpt": audit_probe_excerpt,
         "python": _display_path(sys.executable),
+        "reload_status": _claude_process_reload_status(home),
         "issues": issues,
     }
 
@@ -840,17 +1181,35 @@ def _adapter_record(target: str, rules_path: Path, markers: list[str], mcp_harne
     elif not mcp_ok:
         issues.append("MCP server disabled or points at a different mcp_server.py")
     hook_status = _claude_hook_status(Path.home()) if target == "claude" else None
+    advisory_issues: set[str] = set()
     if hook_status:
         issues.extend(hook_status.get("issues", []))
+        reload_status = hook_status.get("reload_status") if isinstance(hook_status.get("reload_status"), dict) else {}
+        if reload_status.get("restart_recommended"):
+            restart_issue = "Claude process is older than current harness config; restart Claude Code/new session to reload hooks/rules"
+            issues.append(restart_issue)
+            advisory_issues.add(restart_issue)
+    cli_name = {"claude": "claude", "codex": "codex", "gemini": "gemini", "antigravity": ""}.get(target, "")
+    cli_available = _command_available(cli_name) if cli_name else None
+    cli_note = ""
+    if target == "gemini" and cli_available is False:
+        cli_note = "Gemini CLI not found on PATH; MCP config may work in IDE, but goal_runner cannot drive Gemini directly."
+        issues.append(cli_note)
+        advisory_issues.add(cli_note)
+    status = "ok"
+    if issues:
+        status = "warning" if all(issue in advisory_issues for issue in issues) else "error"
     return {
         "target": target,
         "rules_file": _display_path(str(rules_path)),
         "rules_ok": rule_ok,
         "proactive_rules_ok": proactive_rules_ok,
         "mcp_ok": mcp_ok,
+        "cli_available": cli_available,
+        "cli_note": cli_note,
         "hooks": hook_status,
         "server": _redact_value(server or {}),
-        "status": "ok" if not issues else "error",
+        "status": status,
         "issues": issues,
     }
 
@@ -863,6 +1222,7 @@ async def adapter_parity_doctor() -> dict[str, Any]:
         _adapter_record("codex", home / ".codex" / "AGENTS.md", ["agent-harness-runtime-profile-policy", "Runtime Profile Policy"], "codex"),
         _adapter_record("gemini", home / ".gemini" / "GEMINI.md", ["agent-harness", "Runtime Profile Policy"], "gemini"),
         _adapter_record("antigravity", home / ".gemini" / "GEMINI.md", ["agent-harness", "Runtime Profile Policy"], "antigravity"),
+        _antigravity_runtime_record(),
     ]
     missing_user_agents = not (home / "AGENTS.md").exists()
     if missing_user_agents:
@@ -877,7 +1237,7 @@ async def adapter_parity_doctor() -> dict[str, Any]:
         })
     return {
         "status": "completed",
-        "ready": all(record["status"] == "ok" for record in records if record["target"] != "generic-user-agents"),
+        "ready": all(record["status"] in {"ok", "warning"} for record in records if record["target"] != "generic-user-agents"),
         "current_server": _display_path(str(HARNESS_SERVER_FILE)),
         "records": records,
         "summary": {

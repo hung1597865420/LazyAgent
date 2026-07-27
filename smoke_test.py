@@ -337,7 +337,7 @@ expected = {"auto_trigger", "preflight_trigger", "tool_lifecycle", "prod_readine
             "conflict_check", "takeover_stale_claim", "coordination_policy", "coordination_events", "coordination_advisor",
             "auth_matrix_auditor", "harness_trace_viewer", "incremental_refactor_guard",
             "hallmark_bridge", "integration_router", "speckit_bridge", "office_bridge", "scope_creep_detector",
-            "workflow_router", "bug_repro_guard", "ui_skill_router",
+            "workflow_router", "ba_discovery", "market_research_advisor", "bug_repro_guard", "ui_skill_router",
             "goal_autopilot", "goal_supervisor", "goal_runner", "panel_review", "consult", "alt_implementation", "suggest_fix",
             "goal_runner_control", "run_ledger", "policy_profile", "agent_adapters", "context_auditor",
             "install_manifest", "adapter_parity_doctor", "mcp_inventory", "context_budget",
@@ -744,9 +744,26 @@ preflight_json = json.loads(preflight_res[0].text)
 preflight_tools = {item.get("tool") for item in preflight_json.get("run_now", []) if isinstance(item, dict)}
 check("preflight_trigger chạy trước code và chọn BA/context/UI/consult",
       preflight_json.get("phase") == "preflight_before_code"
-      and {"workflow_router", "ask_codebase", "ui_skill_router", "hallmark_bridge", "consult"} <= preflight_tools
+      and {"workflow_router", "ba_discovery", "market_research_advisor", "ask_codebase", "ui_skill_router", "hallmark_bridge", "consult"} <= preflight_tools
       and any(item.get("tool") == "auto_trigger" for item in preflight_json.get("do_not_run_yet", [])),
       str(preflight_json)[:2000])
+preflight_catalog_res = asyncio.run(mcp_server.call_tool("preflight_trigger", {
+    "task": "tôi muốn 1 hệ thống catalog cho EMS",
+    "changed_files": [],
+    "mode": "safe",
+}))
+preflight_catalog_json = json.loads(preflight_catalog_res[0].text)
+preflight_catalog_tools = [
+    item.get("tool")
+    for item in preflight_catalog_json.get("run_now", [])
+    if isinstance(item, dict)
+]
+check("preflight_trigger xếp BA/research trước context/code cho feature mơ hồ",
+      "ba_discovery" in preflight_catalog_tools
+      and "market_research_advisor" in preflight_catalog_tools
+      and preflight_catalog_tools.index("ba_discovery") < preflight_catalog_tools.index("market_research_advisor")
+      and ("ask_codebase" not in preflight_catalog_tools or preflight_catalog_tools.index("market_research_advisor") < preflight_catalog_tools.index("ask_codebase")),
+      str(preflight_catalog_json)[:2000])
 preflight_guideline_res = asyncio.run(mcp_server.call_tool("preflight_trigger", {
     "task": "fix guideline parser docs",
     "changed_files": ["docs/guideline-parser.md"],
@@ -828,6 +845,53 @@ check("workflow_router route debug/architecture",
       and any(r.get("name") == "bug_repro_guard" for r in workflow_route_json.get("routes", []))
       and any(r.get("name") == "architecture_deepening" for r in workflow_route_json.get("routes", [])),
       str(workflow_route_json))
+ba_catalog_smoke = asyncio.run(mcp_server.call_tool("ba_discovery", {
+    "task": "tôi muốn 1 hệ thống catalog cho EMS",
+}))
+ba_catalog_json = json.loads(ba_catalog_smoke[0].text)
+ba_catalog_questions = " ".join(ba_catalog_json.get("blocking_questions", []))
+check("ba_discovery chặn prompt feature mơ hồ và hỏi đúng bối cảnh",
+      ba_catalog_json.get("status") == "needs_clarification"
+      and "EMS" in ba_catalog_json.get("ambiguous_terms", {})
+      and ba_catalog_json.get("research_handoff", {}).get("blocked_until_questions_answered") is True
+      and "Công ty" in ba_catalog_questions
+      and "Ai dùng" in ba_catalog_questions
+      and "Catalog quản lý" in ba_catalog_questions,
+      str(ba_catalog_json)[:2000])
+research_catalog_smoke = asyncio.run(mcp_server.call_tool("market_research_advisor", {
+    "task": "tôi muốn 1 hệ thống catalog cho EMS",
+}))
+research_catalog_json = json.loads(research_catalog_smoke[0].text)
+check("market_research_advisor không research đại khi domain/company/user còn mơ hồ",
+      research_catalog_json.get("status") == "needs_clarification"
+      and research_catalog_json.get("recommended_next_action") == "ask_user_before_research"
+      and "EMS" in research_catalog_json.get("ambiguous_terms", {}),
+      str(research_catalog_json)[:2000])
+ba_clarified_smoke = asyncio.run(mcp_server.call_tool("ba_discovery", {
+    "task": "catalog quản lý thiết bị cho hệ thống bảo trì tài sản",
+    "company_type": "nhà máy sản xuất nội bộ",
+    "target_users": "maintenance technician và manager",
+    "known_domain": "Equipment Maintenance System",
+}))
+ba_clarified_json = json.loads(ba_clarified_smoke[0].text)
+check("ba_discovery cho phép handoff khi domain/company/user đã rõ",
+      ba_clarified_json.get("status") == "completed"
+      and ba_clarified_json.get("recommended_next_action") == "run_market_research_then_spec"
+      and ba_clarified_json.get("research_handoff", {}).get("should_run_now") is True
+      and not ba_clarified_json.get("blocking_questions"),
+      str(ba_clarified_json)[:2000])
+research_clarified_smoke = asyncio.run(mcp_server.call_tool("market_research_advisor", {
+    "task": "catalog quản lý thiết bị cho hệ thống bảo trì tài sản",
+    "company_type": "nhà máy sản xuất nội bộ",
+    "target_users": "maintenance technician và manager",
+    "known_domain": "Equipment Maintenance System",
+}))
+research_clarified_json = json.loads(research_clarified_smoke[0].text)
+check("market_research_advisor tạo research plan khi context đủ",
+      research_clarified_json.get("status") == "completed"
+      and research_clarified_json.get("research_queries")
+      and research_clarified_json.get("brief_template", {}).get("market_patterns_to_borrow"),
+      str(research_clarified_json)[:2000])
 ba_route_smoke = asyncio.run(mcp_server.call_tool("workflow_router", {
     "task": "build new employee onboarding workflow with approvals and dashboard",
     "changed_files": ["packages/api/src/routes/onboarding.ts", "packages/web/src/app/onboarding/page.tsx"],
@@ -1899,6 +1963,24 @@ finally:
         os.environ.pop("CLAUDE_PROJECT_DIR", None)
     else:
         os.environ["CLAUDE_PROJECT_DIR"] = old_project_dir_ops
+import tools.ops as ops_mod
+ops_redacted = ops_mod._redact_value({
+    "command": "sh -c API_KEY=sk-live-123 node server.js",
+    "args": [
+        "Authorization: Bearer abcdef123456",
+        "https://user:pass@example.com/path",
+        "--api-key=sk-proj-abcdefghijklmnopqrstuvwxyz",
+        "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz",
+        "ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz",
+    ],
+})
+check("ops redacts inline command/args secrets",
+      "sk-live-123" not in str(ops_redacted)
+      and "abcdef123456" not in str(ops_redacted)
+      and "user:pass" not in str(ops_redacted)
+      and "ghp_abcdefghijklmnopqrstuvwxyz" not in str(ops_redacted)
+      and "sk-ant-api03-abcdefghijklmnopqrstuvwxyz" not in str(ops_redacted),
+      str(ops_redacted))
 balanced_policy_smoke = asyncio.run(mcp_server.call_tool("policy_profile", {"profile": "balanced"}))
 balanced_policy_json = json.loads(balanced_policy_smoke[0].text)
 heavy_policy_smoke = asyncio.run(mcp_server.call_tool("policy_profile", {"profile": "heavy"}))
@@ -2883,7 +2965,7 @@ lock = Path(sys.argv[1])
 token = auto_watch._acquire_lock(lock, ttl=0.01)
 print(json.dumps({"ok": bool(token), "token": token}), flush=True)
 if token:
-    time.sleep(1.0)
+    time.sleep(3.0)
     auto_watch._release_lock(lock, token)
 """
 recover_procs = [
@@ -2894,7 +2976,7 @@ recover_procs = [
         stderr=subprocess.PIPE,
         text=True,
     )
-    for _ in range(2)
+    for _ in range(20)
 ]
 recover_results = []
 for proc in recover_procs:
@@ -2906,6 +2988,53 @@ for proc in recover_procs:
 check("auto_watch stale lock recovery race single owner",
       sum(1 for item in recover_results if item.get("ok") is True) == 1,
       str(recover_results))
+pid_reuse_lock = recover_race_root / "pid-reuse.lock"
+pid_reuse_lock.write_text(json.dumps({
+    "pid": os.getpid(),
+    "ts": time.time() - 120,
+    "root": str(recover_race_root),
+    "token": "legacy-stale",
+}), encoding="utf-8")
+pid_reuse_token = auto_watch._acquire_lock(pid_reuse_lock, ttl=0.01)
+try:
+    check("auto_watch stale legacy lock with reused live PID recovers",
+          pid_reuse_token is not None,
+          pid_reuse_lock.read_text(encoding="utf-8"))
+finally:
+    if pid_reuse_token:
+        auto_watch._release_lock(pid_reuse_lock, pid_reuse_token)
+    pid_reuse_lock.unlink(missing_ok=True)
+same_owner_stale_lock = recover_race_root / "same-owner-stale.lock"
+same_owner_stale_lock.write_text(json.dumps({
+    "pid": os.getpid(),
+    "ts": time.time() - 120,
+    "root": str(recover_race_root),
+    "script": str(Path(auto_watch.__file__).resolve()),
+    "argv0": sys.argv[0],
+    "token": "same-owner-stale",
+}), encoding="utf-8")
+same_owner_token = auto_watch._acquire_lock(same_owner_stale_lock, ttl=0.01)
+try:
+    check("auto_watch stale live owner lock can recover after ttl",
+          same_owner_token is not None,
+          same_owner_stale_lock.read_text(encoding="utf-8"))
+finally:
+    if same_owner_token:
+        auto_watch._release_lock(same_owner_stale_lock, same_owner_token)
+    same_owner_stale_lock.unlink(missing_ok=True)
+expected_auto_watch_script = str(Path(auto_watch.__file__).resolve())
+check("auto_watch owner argv exact script match",
+      auto_watch._argv_script_matches([sys.executable, expected_auto_watch_script], expected_auto_watch_script))
+check("auto_watch owner argv ignores note argument",
+      not auto_watch._argv_script_matches([sys.executable, "worker.py", "--note", expected_auto_watch_script], expected_auto_watch_script))
+check("auto_watch owner argv rejects suffix path",
+      not auto_watch._argv_script_matches([sys.executable, expected_auto_watch_script + ".bak"], expected_auto_watch_script))
+check("auto_watch owner argv0 wrapper match",
+      auto_watch._pid_matches_lock_owner(os.getpid(), {
+          "pid": os.getpid(),
+          "script": str((watch_root / "wrapper-only.py").resolve()),
+          "argv0": sys.argv[0],
+      }))
 auto_watch._append_log(watch_root, {
     "changed_files": ["src/app.py"],
     "api_key": "super-secret",
@@ -3175,6 +3304,48 @@ except ValueError:
     corrupt_strip_failed_closed = True
 check("strip managed section missing end marker báo lỗi",
       corrupt_strip_failed_closed)
+corrupt_claude_dir = SMOKE_DIR / "corrupt_claude_home" / ".claude"
+corrupt_claude_dir.mkdir(parents=True, exist_ok=True)
+(corrupt_claude_dir / "CLAUDE.md").write_text(
+    "intro\n<!-- agent-harness-managed -->\nuser note must stay\n",
+    encoding="utf-8",
+)
+merge_claude_rc = merge_settings.merge_claude_md(corrupt_claude_dir)
+corrupt_claude_text = (corrupt_claude_dir / "CLAUDE.md").read_text(encoding="utf-8")
+check("Claude merge preserves user text after corrupt marker",
+      merge_claude_rc == 0
+      and "user note must stay" in corrupt_claude_text
+      and "preserved-corrupt-managed-marker" in corrupt_claude_text
+      and corrupt_claude_text.startswith("<!-- agent-harness-managed -->"),
+      corrupt_claude_text)
+corrupt_codex_home = SMOKE_DIR / "corrupt_codex_home"
+(corrupt_codex_home / ".codex").mkdir(parents=True, exist_ok=True)
+(corrupt_codex_home / ".codex" / "AGENTS.md").write_text(
+    "intro\n<!-- agent-harness-runtime-profile-policy -->\nuser codex note\n",
+    encoding="utf-8",
+)
+merge_codex_rc = merge_settings.merge_codex_agents(corrupt_codex_home)
+corrupt_codex_text = (corrupt_codex_home / ".codex" / "AGENTS.md").read_text(encoding="utf-8")
+check("Codex merge preserves user text after corrupt profile marker",
+      merge_codex_rc == 0
+      and "user codex note" in corrupt_codex_text
+      and "preserved-corrupt-managed-marker" in corrupt_codex_text
+      and corrupt_codex_text.startswith("<!-- agent-harness-runtime-profile-policy -->"),
+      corrupt_codex_text)
+corrupt_gemini_dir = SMOKE_DIR / "corrupt_gemini_home" / ".gemini"
+corrupt_gemini_dir.mkdir(parents=True, exist_ok=True)
+(corrupt_gemini_dir / "GEMINI.md").write_text(
+    "intro\n<!-- agent-harness -->\nuser gemini note\n",
+    encoding="utf-8",
+)
+merge_gemini_rc = merge_settings.merge_gemini_md(corrupt_gemini_dir)
+corrupt_gemini_text = (corrupt_gemini_dir / "GEMINI.md").read_text(encoding="utf-8")
+check("Gemini merge preserves user text after corrupt marker",
+      merge_gemini_rc == 0
+      and "user gemini note" in corrupt_gemini_text
+      and "preserved-corrupt-managed-marker" in corrupt_gemini_text
+      and corrupt_gemini_text.startswith("<!-- agent-harness -->"),
+      corrupt_gemini_text)
 fenced_marker_sample = "before\n```md\n<!-- agent-harness-managed -->\n```\nafter\n"
 fenced_marker_new, fenced_marker_replaced = merge_settings._replace_managed_section(
     fenced_marker_sample,
@@ -3502,6 +3673,15 @@ check("Claude PostToolUse panel reminder không suppress additionalContext",
       bool(hook_schema_panel_cmds)
       and hook_schema_panel_cmds[0].get("suppressOutput") is False,
       hook_settings.read_text(encoding="utf-8"))
+hook_event_bad_home = SMOKE_DIR / "hook_event_bad_home"
+hook_event_bad_settings = hook_event_bad_home / ".claude" / "settings.json"
+hook_event_bad_settings.parent.mkdir(parents=True, exist_ok=True)
+hook_event_bad_original = '{"hooks":{"PostToolUse":[],"UserPromptSubmit":{"matcher":"Prompt","hooks":[]}}}'
+hook_event_bad_settings.write_text(hook_event_bad_original, encoding="utf-8")
+check("Claude settings UserPromptSubmit non-array giữ nguyên",
+      merge_settings.merge_settings_json(hook_event_bad_settings.parent) == 1
+      and hook_event_bad_settings.read_text(encoding="utf-8") == hook_event_bad_original,
+      hook_event_bad_settings.read_text(encoding="utf-8"))
 managed_bad_hook_home = SMOKE_DIR / "managed_bad_hook_home"
 managed_bad_settings = managed_bad_hook_home / ".claude" / "settings.json"
 managed_bad_settings.parent.mkdir(parents=True, exist_ok=True)
@@ -3995,6 +4175,107 @@ check("api_contract_tester timeout fallback rõ ràng",
       and bool(api_timeout.get("test_code"))
       and api_timeout.get("syntax_valid") is True,
       str(api_timeout))
+
+atomic_write_root = SMOKE_DIR / "atomic_write_guard"
+atomic_write_root.mkdir(exist_ok=True)
+atomic_write_target = atomic_write_root / "a.txt"
+atomic_write_target.write_text("same-size-old", encoding="utf-8")
+atomic_write_snapshot = core_mod._path_fingerprint(atomic_write_target)
+atomic_write_target.write_text("same-size-new", encoding="utf-8")
+atomic_write_ok, atomic_write_msg = core_mod._write_lines_atomic_if_unchanged(
+    atomic_write_root.resolve(),
+    atomic_write_target.resolve(),
+    ["harness overwrite\n"],
+    atomic_write_snapshot,
+)
+check("atomic patch write aborts same-length drift",
+      atomic_write_ok is False
+      and "changed" in atomic_write_msg
+      and atomic_write_target.read_text(encoding="utf-8") == "same-size-new",
+      f"{atomic_write_ok=} {atomic_write_msg=} content={atomic_write_target.read_text(encoding='utf-8')!r}")
+
+copyback_hard_root = SMOKE_DIR / "copyback_hardlink"
+copyback_hard_wt = SMOKE_DIR / "copyback_hardlink_wt"
+copyback_hard_root.mkdir(exist_ok=True)
+copyback_hard_wt.mkdir(exist_ok=True)
+(copyback_hard_wt / "a.txt").write_text("new hardlink content", encoding="utf-8")
+outside_hardlink = SMOKE_DIR / "outside-hardlink.txt"
+outside_hardlink.write_text("old hardlink content", encoding="utf-8")
+hardlink_supported = True
+try:
+    os.link(outside_hardlink, copyback_hard_root / "a.txt")
+except OSError:
+    hardlink_supported = False
+if hardlink_supported:
+    hard_snapshot = {"a.txt": core_mod._path_fingerprint(copyback_hard_root / "a.txt")}
+    hard_errors = core_mod._copyback_isolated_changes(
+        copyback_hard_root.resolve(),
+        copyback_hard_wt.resolve(),
+        [{"rel_file": "a.txt", "rel_norm": "a.txt", "rel": Path("a.txt"), "is_delete": False}],
+        hard_snapshot,
+    )
+    check("isolated copy-back rejects hardlinked destination",
+          bool(hard_errors)
+          and "hardlinked" in "; ".join(hard_errors)
+          and outside_hardlink.read_text(encoding="utf-8") == "old hardlink content",
+          str(hard_errors))
+else:
+    check("isolated copy-back rejects hardlinked destination", True, "hardlinks unsupported on this filesystem")
+
+copyback_root = SMOKE_DIR / "copyback_rollback"
+copyback_wt = SMOKE_DIR / "copyback_rollback_wt"
+copyback_root.mkdir(exist_ok=True)
+copyback_wt.mkdir(exist_ok=True)
+(copyback_root / "a.txt").write_text("old a", encoding="utf-8")
+(copyback_root / "b.txt").write_text("old b", encoding="utf-8")
+(copyback_wt / "a.txt").write_text("new a", encoding="utf-8")
+(copyback_wt / "b.txt").write_text("new b", encoding="utf-8")
+rollback_snapshot = {
+    "a.txt": core_mod._path_fingerprint(copyback_root / "a.txt"),
+    "b.txt": core_mod._path_fingerprint(copyback_root / "b.txt"),
+}
+old_copy_regular = core_mod._copy_regular_file_atomic
+def _fail_second_copy(src_file, dest_file):
+    if Path(dest_file).name == "b.txt":
+        return False, "smoke forced copy failure"
+    return old_copy_regular(src_file, dest_file)
+try:
+    core_mod._copy_regular_file_atomic = _fail_second_copy
+    rollback_errors = core_mod._copyback_isolated_changes(
+        copyback_root.resolve(),
+        copyback_wt.resolve(),
+        [
+            {"rel_file": "a.txt", "rel_norm": "a.txt", "rel": Path("a.txt"), "is_delete": False},
+            {"rel_file": "b.txt", "rel_norm": "b.txt", "rel": Path("b.txt"), "is_delete": False},
+        ],
+        rollback_snapshot,
+    )
+finally:
+    core_mod._copy_regular_file_atomic = old_copy_regular
+check("isolated copy-back rolls back partial multi-file failure",
+      bool(rollback_errors)
+      and (copyback_root / "a.txt").read_text(encoding="utf-8") == "old a"
+      and (copyback_root / "b.txt").read_text(encoding="utf-8") == "old b",
+      str(rollback_errors))
+copyback_drift_root = SMOKE_DIR / "copyback_drift"
+copyback_drift_wt = SMOKE_DIR / "copyback_drift_wt"
+copyback_drift_root.mkdir(exist_ok=True)
+copyback_drift_wt.mkdir(exist_ok=True)
+(copyback_drift_root / "a.txt").write_text("old drift", encoding="utf-8")
+(copyback_drift_wt / "a.txt").write_text("new drift", encoding="utf-8")
+copyback_drift_snapshot = {"a.txt": core_mod._path_fingerprint(copyback_drift_root / "a.txt")}
+(copyback_drift_root / "a.txt").write_text("external drift", encoding="utf-8")
+copyback_drift_errors = core_mod._copyback_isolated_changes(
+    copyback_drift_root.resolve(),
+    copyback_drift_wt.resolve(),
+    [{"rel_file": "a.txt", "rel_norm": "a.txt", "rel": Path("a.txt"), "is_delete": False}],
+    copyback_drift_snapshot,
+)
+check("isolated copy-back aborts changed destination",
+      bool(copyback_drift_errors)
+      and "changed" in "; ".join(copyback_drift_errors)
+      and (copyback_drift_root / "a.txt").read_text(encoding="utf-8") == "external drift",
+      str(copyback_drift_errors))
 
 # 19b. Unsafe/mutating tools run in isolated workspace, not live repo
 import tools.testing as testing_mod

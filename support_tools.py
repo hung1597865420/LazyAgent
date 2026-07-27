@@ -59,6 +59,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "goal_runner": ("tools.runner", "goal_runner"),
     "office_bridge": ("tools.office_bridge", "office_bridge"),
     "scope_creep_detector": ("tools.scope_guard", "scope_creep_detector"),
+    "ba_discovery": ("tools.workflow", "ba_discovery"),
+    "market_research_advisor": ("tools.workflow", "market_research_advisor"),
     "bug_repro_guard": ("tools.workflow", "bug_repro_guard"),
     "workflow_router": ("tools.workflow", "workflow_router"),
     "hallmark_bridge": ("tools.integrations", "hallmark_bridge"),
