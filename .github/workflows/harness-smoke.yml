@@ -47,7 +47,13 @@ jobs:
               tools = await mcp_server.list_tools()
               assert len(tools) >= 100, len(tools)
               doctor = await st.harness_doctor()
-              assert doctor.get("ready") is True, doctor
+              assert doctor.get("status") == "completed", doctor
+              checks = doctor.get("checks") if isinstance(doctor.get("checks"), dict) else {}
+              git = checks.get("git") if isinstance(checks.get("git"), dict) else {}
+              assert git.get("ok") is True, doctor
+              janitor = checks.get("mcp_process_janitor") if isinstance(checks.get("mcp_process_janitor"), dict) else {}
+              assert int(janitor.get("candidate_count") or 0) == 0, doctor
+              assert int(janitor.get("outdated_stale_process_count") or 0) == 0, doctor
               parity = await st.env_parity_checker()
               assert parity.get("ok") is True, parity
               secrets = await st.secret_scanner(paths=[".env.example", "tools", "mcp_server.py"])

@@ -669,8 +669,7 @@ def _secret_allowlisted(lines: list[str], lineno: int, *, window: int = 2, rel_p
 def _redact_secret_snippet(snippet: str) -> str:
     text = str(snippet or "")[:240]
     if re.search(r"-----BEGIN(?: [A-Z]+)? PRIVATE KEY-----", text.replace("\\n", "\n")):
-        # pragma: allowlist secret - redacted scanner output marker.
-        return "-----BEGIN PRIVATE KEY-----<redacted>"
+        return "-----BEGIN PRIVATE KEY-----<redacted>"  # pragma: allowlist secret - scanner output marker.
     env_match = re.match(r"^(\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*)(.*)$", text)
     if env_match:
         comment = ""
