@@ -14,7 +14,6 @@ from typing import Any
 
 CONTROL_FILE = "harness.features.json"
 HARNESS_ROOT = Path(__file__).resolve().parent
-GLOBAL_CONTROL_DIR = Path.home() / ".agent-harness"
 TRUE_VALUES = {"1", "true", "yes", "on", "enabled"}
 FALSE_VALUES = {"0", "false", "no", "off", "disabled"}
 
@@ -36,6 +35,7 @@ _PATHS: dict[str, tuple[tuple[str, ...], ...]] = {
     "HARNESS_CODE_INDEX_ENABLED": (("code_index", "enabled"), ("manual_features", "code_index", "enabled"), ("code_index_enabled",)),
     "HARNESS_COORDINATION_ENABLED": (("coordination", "enabled"), ("manual_features", "coordination", "enabled"), ("coordination_enabled",)),
     "HARNESS_DASHBOARD_ENABLED": (("dashboard", "enabled"), ("manual_features", "dashboard", "enabled"), ("dashboard_enabled",)),
+    "HARNESS_MCP_JANITOR_ENABLED": (("mcp_janitor", "enabled"), ("manual_features", "mcp_janitor", "enabled"), ("mcp_janitor_enabled",)),
 }
 
 
@@ -59,12 +59,27 @@ def active_workspace_root(default: str | os.PathLike[str] | None = None) -> Path
     return Path(str(root)).expanduser().resolve()
 
 
+def global_control_dir() -> Path | None:
+    try:
+        return Path.home() / ".agent-harness"
+    except (RuntimeError, OSError):
+        home = os.getenv("USERPROFILE") or os.getenv("HOME")
+        if not home:
+            return None
+        try:
+            return Path(home).expanduser().resolve() / ".agent-harness"
+        except (RuntimeError, OSError, ValueError):
+            return None
+
+
 def control_file_paths(root: str | os.PathLike[str] | None = None) -> list[Path]:
     explicit = os.getenv("HARNESS_FEATURES_FILE")
     if explicit and _parse_bool(os.getenv("HARNESS_ALLOW_FEATURE_FILE_OVERRIDE")) is True:
         return [Path(explicit).expanduser()]
     paths: list[Path] = []
-    paths.append(GLOBAL_CONTROL_DIR / CONTROL_FILE)
+    global_dir = global_control_dir()
+    if global_dir is not None:
+        paths.append(global_dir / CONTROL_FILE)
 
     seen: set[str] = set()
     unique: list[Path] = []
@@ -115,7 +130,17 @@ def _parse_bool(value: Any) -> bool | None:
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return bool(value)
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(numeric):
+            return None
+        if numeric == 0:
+            return False
+        if numeric == 1:
+            return True
+        return None
     if value is None:
         return None
     normalized = str(value).strip().lower()

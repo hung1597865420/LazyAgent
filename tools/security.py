@@ -7,6 +7,23 @@ import re
 from config import WORKSPACE_ROOT
 
 
+def _is_test_secret_path(path: str) -> bool:
+    normalized = str(path or "").replace("\\", "/").lower()
+    parts = set(normalized.split("/"))
+    name = normalized.rsplit("/", 1)[-1]
+    return bool(parts & {"test", "tests", "fixture", "fixtures", ".harness_smoke"}) or name.startswith("test_") or name.endswith(("_test.py", "test.py"))
+
+
+def _secret_allowlisted(content: str, line_no: int, rel_path: str) -> bool:
+    lines = content.splitlines()
+    start = max(1, int(line_no) - 2)
+    end = min(len(lines), int(line_no) + 2)
+    nearby = "\n".join(lines[start - 1:end])
+    if any(marker in nearby for marker in ("# pragma: allowlist secret", "noqa: secret", "nosecret", "# nosec")):
+        return True
+    return "# pragma: test-secret" in nearby and _is_test_secret_path(rel_path)
+
+
 async def config_security_audit() -> dict:
     """Security Auditor: Quét exposed secrets, config drift, và cấu hình CORS nhạy cảm."""
     findings = []
@@ -48,6 +65,8 @@ async def config_security_audit() -> dict:
                     matches = re.finditer(pattern, content)
                     for m in matches:
                         line_no = content[:m.start()].count("\n") + 1
+                        if _secret_allowlisted(content, line_no, rel_path):
+                            continue
                         matched_str = m.group(0)
                         val = m.group(2) if len(m.groups()) >= 2 else matched_str
                         masked_val = val[:4] + "..." + val[-4:] if len(val) > 8 else "********"
@@ -163,8 +182,36 @@ async def config_security_audit() -> dict:
         "LOCALAPPDATA", "PATH", "PATHEXT", "SMOKE_TEST_SUBRUN", "SYSTEMROOT",
         "TEMP", "TMP", "USER", "USERPROFILE", "WINDIR", "WORKSPACE_ROOT",
         "PYTHONIOENCODING", "PYTHONPATH", "PYTHONUTF8",
+        "CLAUDECODE", "CODEX_HOME", "CODEX_SANDBOX", "ENVIRONMENT",
+        "GEMINI_API_KEY", "GEMINI_CLI", "OPENCODE_HOME", "OPENCODE_SESSION",
     }
-    unregistered_env = [v for v in unregistered_env if v not in system_vars]
+    optional_env_vars = {
+        "APP_ENV",
+        "HARNESS_ACTIVE_WORKSPACE",
+        "HARNESS_ALLOW_CUSTOM_AGENT_COMMAND",
+        "HARNESS_ALLOW_FEATURE_FILE_OVERRIDE",
+        "HARNESS_ALLOW_REGISTRY_WORKSPACE_FALLBACK",
+        "HARNESS_API_KEY",
+        "HARNESS_ASK_CODEBASE_MODEL",
+        "HARNESS_AUTO_MAX_TOOLS",
+        "HARNESS_AUTO_TOOL_TIMEOUT",
+        "HARNESS_AUTO_TOTAL_TIMEOUT",
+        "HARNESS_COORDINATION_DB",
+        "HARNESS_ENV",
+        "HARNESS_ENV_FILE",
+        "HARNESS_GLOBAL_LESSONS_FILE",
+        "HARNESS_GOAL_AGENT_CMD",
+        "HARNESS_KEEP_ANTIGRAVITY_SCRATCH_SHIM",
+        "HARNESS_MEMORY_SLOW_TOOL_MS",
+        "HARNESS_MCP_TRACE",
+        "HARNESS_PANEL_INTEGRITY_TIMEOUT",
+        "HARNESS_PROD_TOOL_TIMEOUT",
+        "HARNESS_PROFILE",
+        "HARNESS_WATCH_ROOT",
+    }
+    smoke_only_env = {v for v in unregistered_env if v.startswith("SMOKE_")}
+    ignored_unregistered_env = sorted((set(unregistered_env) & system_vars) | (set(unregistered_env) & optional_env_vars) | smoke_only_env)
+    unregistered_env = sorted(set(unregistered_env) - set(ignored_unregistered_env))
     
     if unregistered_env:
         findings.append({
@@ -182,7 +229,8 @@ async def config_security_audit() -> dict:
         "drift": {
             "missing_in_env": drift_missing,
             "missing_in_example": drift_added,
-            "unregistered_in_code": unregistered_env
+            "unregistered_in_code": unregistered_env,
+            "ignored_optional_or_external": ignored_unregistered_env,
         },
         "warnings": warnings
     }

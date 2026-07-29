@@ -45,6 +45,8 @@ DEFAULT_MAX_TOOLS = 10
 DEFAULT_SAFE_TOOLS = 6
 _AUTO_WORKSPACE_OVERRIDE: ContextVar[str | None] = ContextVar("AUTO_WORKSPACE_OVERRIDE", default=None)
 _AUTO_LLM_OVERRIDE: ContextVar[bool | None] = ContextVar("AUTO_LLM_OVERRIDE", default=None)
+_AUTO_TOOL_TIMEOUT_OVERRIDE: ContextVar[float | None] = ContextVar("AUTO_TOOL_TIMEOUT_OVERRIDE", default=None)
+_AUTO_TOTAL_TIMEOUT_OVERRIDE: ContextVar[float | None] = ContextVar("AUTO_TOTAL_TIMEOUT_OVERRIDE", default=None)
 
 
 def _auto_workspace() -> str:
@@ -63,6 +65,9 @@ def _auto_llm_enabled() -> bool:
 
 
 def _auto_tool_timeout_seconds() -> float:
+    override = _AUTO_TOOL_TIMEOUT_OVERRIDE.get()
+    if override is not None:
+        return max(0.01, min(float(override), MAX_TOOL_TIMEOUT_SECONDS))
     try:
         timeout = float(os.getenv("HARNESS_AUTO_TOOL_TIMEOUT", str(DEFAULT_TOOL_TIMEOUT_SECONDS)))
     except ValueError:
@@ -71,6 +76,9 @@ def _auto_tool_timeout_seconds() -> float:
 
 
 def _auto_total_timeout_seconds() -> float:
+    override = _AUTO_TOTAL_TIMEOUT_OVERRIDE.get()
+    if override is not None:
+        return max(1.0, min(float(override), MAX_TOTAL_TIMEOUT_SECONDS))
     try:
         timeout = float(os.getenv("HARNESS_AUTO_TOTAL_TIMEOUT", str(DEFAULT_TOTAL_TIMEOUT_SECONDS)))
     except ValueError:
@@ -302,6 +310,58 @@ def _has_any(text: str, words: set[str]) -> bool:
         elif needle in lower:
             return True
     return False
+
+
+def _tokens_for_relevance(text: str) -> set[str]:
+    stop = {
+        "the", "and", "for", "with", "that", "this", "from", "task", "goal",
+        "repo", "harness", "check", "fix", "review", "chay", "kiem", "tra",
+        "xong", "chua", "giup", "toi", "tao", "may", "ku", "nha", "code",
+    }
+    tokens = {
+        token
+        for token in re.findall(r"[a-zA-Z0-9_]{3,}", str(text or "").lower())
+        if token not in stop and not token.isdigit()
+    }
+    return tokens
+
+
+def _goal_matches_current_task(goal: Any, *, task: str | None, files: list[str], diff: str) -> tuple[bool, str]:
+    """Keep active goal context only when it still looks relevant to this batch."""
+    if not goal:
+        return False, "no_active_goal"
+    try:
+        checks_run = int(getattr(goal, "checks_run", 0) or 0)
+    except (TypeError, ValueError):
+        checks_run = 0
+    try:
+        updated_at = float(getattr(goal, "updated_at", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        updated_at = 0.0
+
+    goal_text = str(getattr(goal, "goal", "") or "")
+    current_text = "\n".join([task or "", "\n".join(files), (diff or "")[:4000]])
+    goal_tokens = _tokens_for_relevance(goal_text)
+    current_tokens = _tokens_for_relevance(current_text)
+    overlap = len(goal_tokens & current_tokens)
+    min_overlap = min(3, max(1, len(goal_tokens) // 6)) if goal_tokens else 1
+    age_seconds = max(0.0, time.time() - updated_at) if updated_at else 0.0
+    try:
+        max_checks = max(1, min(int(os.getenv("HARNESS_GOAL_RELEVANCE_MAX_CHECKS", "64") or "64"), 10_000))
+    except (TypeError, ValueError):
+        max_checks = 64
+    try:
+        stale_seconds = max(60.0, min(float(os.getenv("HARNESS_GOAL_RELEVANCE_STALE_SECONDS", "43200") or "43200"), 30 * 86400.0))
+    except (TypeError, ValueError):
+        stale_seconds = 43200.0
+
+    if overlap >= min_overlap:
+        return True, "token_overlap"
+    if checks_run > max_checks:
+        return False, f"active goal looks unrelated and has {checks_run} checks"
+    if age_seconds >= stale_seconds:
+        return False, f"active goal looks unrelated and is stale for {int(age_seconds)}s"
+    return True, "recent_active_goal"
 
 
 def _migration_files(files: list[str]) -> list[str]:
@@ -715,6 +775,8 @@ async def auto_trigger(
     exclude_tools: list[str] | tuple[str, ...] | set[str] | str | None = None,
     root: str | os.PathLike[str] | None = None,
     auto_llm: bool | None = None,
+    tool_timeout_s: float | None = None,
+    total_timeout_s: float | None = None,
 ) -> dict:
     """Run contextual checks automatically after edits.
 
@@ -722,11 +784,30 @@ async def auto_trigger(
     - max: run aggressive default checks for code changes.
     - safe: skip panel/devops unless clear risk keywords are present.
     """
+    def _bounded_override(value: float | int | str | None, *, default: float, upper: float) -> float | None:
+        if value is None:
+            return None
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(parsed):
+            return default
+        return max(0.01, min(parsed, upper))
+
     workspace_token = _AUTO_WORKSPACE_OVERRIDE.set(str(Path(root).expanduser().resolve())) if root is not None else None
     llm_token = _AUTO_LLM_OVERRIDE.set(auto_llm) if auto_llm is not None else None
+    bounded_tool_timeout = _bounded_override(tool_timeout_s, default=DEFAULT_TOOL_TIMEOUT_SECONDS, upper=MAX_TOOL_TIMEOUT_SECONDS)
+    bounded_total_timeout = _bounded_override(total_timeout_s, default=DEFAULT_TOTAL_TIMEOUT_SECONDS, upper=MAX_TOTAL_TIMEOUT_SECONDS)
+    tool_timeout_token = _AUTO_TOOL_TIMEOUT_OVERRIDE.set(bounded_tool_timeout) if bounded_tool_timeout is not None else None
+    total_timeout_token = _AUTO_TOTAL_TIMEOUT_OVERRIDE.set(bounded_total_timeout) if bounded_total_timeout is not None else None
     try:
         return await _auto_trigger_inner(changed_files, diff, task, stage, mode, exclude_tools)
     finally:
+        if total_timeout_token is not None:
+            _AUTO_TOTAL_TIMEOUT_OVERRIDE.reset(total_timeout_token)
+        if tool_timeout_token is not None:
+            _AUTO_TOOL_TIMEOUT_OVERRIDE.reset(tool_timeout_token)
         if llm_token is not None:
             _AUTO_LLM_OVERRIDE.reset(llm_token)
         if workspace_token is not None:
@@ -785,7 +866,12 @@ async def _auto_trigger_inner(
             coordination_gate = {"status": "degraded", "error": f"{type(e).__name__}: {e}"}
     batch_seed = json.dumps({"stage": stage, "files": files, "diff_hash": diff_hash, "task": task or ""}, ensure_ascii=False, sort_keys=True)
     batch_id = hashlib.sha256(batch_seed.encode("utf-8", errors="replace")).hexdigest()[:12]
+    warnings: list[str] = []
     active_goal = get_active_goal()
+    goal_relevant, goal_relevance_reason = _goal_matches_current_task(active_goal, task=task, files=files, diff=diff)
+    if active_goal and not goal_relevant:
+        warnings.append(f"active goal ignored for this auto_trigger: {goal_relevance_reason}")
+        active_goal = None
     goal_text = active_goal.goal if active_goal else ""
     goal_summary = goal_progress_summary(active_goal) if active_goal else ""
     task_with_goal = f"{goal_summary}\n\n{task or ''}".strip() if goal_summary else task
@@ -812,6 +898,7 @@ async def _auto_trigger_inner(
             "workflow_routes": workflow_routes,
             "orchestrator": orchestrator,
             "coordination": coordination_gate,
+            "warnings": warnings,
         }
 
     code_files = [f for f in files if _ext(f) in CODE_EXTS]
@@ -847,6 +934,7 @@ async def _auto_trigger_inner(
             "workflow_routes": workflow_routes,
             "orchestrator": orchestrator,
             "coordination": coordination_gate,
+            "warnings": warnings,
         }
     has_ui = bool(ui_files) or _has_any(text, {
         "ui", "ux", "frontend", "front-end", "design", "redesign", "layout", "screen",
@@ -959,7 +1047,16 @@ async def _auto_trigger_inner(
             focus_bits.append(f"goal alignment: {goal_summary or goal_text}")
         if prior_lessons:
             focus_bits.append("prior lessons already handled: check against injected PRIOR LESSONS")
-        add("panel_review", "tools.review", "panel_review", files=panel_files, focus=", ".join(focus_bits) or None)
+        panel_agent_timeout = min(35.0, max(10.0, _auto_tool_timeout_seconds() - 5.0))
+        add(
+            "panel_review",
+            "tools.review",
+            "panel_review",
+            files=panel_files,
+            focus=", ".join(focus_bits) or None,
+            fast=True,
+            agent_timeout=panel_agent_timeout,
+        )
 
     if not job_specs:
         from .orchestrator import orchestrate
@@ -975,7 +1072,6 @@ async def _auto_trigger_inner(
             "coordination": coordination_gate,
         }
 
-    warnings = []
     if not _auto_llm_enabled():
         before = len(job_specs)
         job_specs = [spec for spec in job_specs if spec[0] not in LLM_AUTO_TOOLS]

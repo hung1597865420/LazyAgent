@@ -3,10 +3,12 @@ tools/core.py — Core utilities, shared helpers and sandbox runners.
 Ported from support_tools.py.
 """
 import asyncio
+import ast
 import json
 import logging
 import os
 import re
+import signal
 import subprocess
 import hashlib
 import sys
@@ -3238,13 +3240,76 @@ async def _extract_and_save_lesson(error: str, files: Optional[list[str]], patch
         _log.warning("[Harness] Lỗi trích xuất lesson wiki: %s", e)
 
 
+def _sandbox_timeout_value(timeout: object) -> tuple[float | None, str | None]:
+    try:
+        value = float(timeout)
+    except (TypeError, ValueError):
+        return None, "timeout must be a positive finite number"
+    if not math.isfinite(value) or value <= 0:
+        return None, "timeout must be a positive finite number"
+    return value, None
+
+
+def _sandbox_preview(code: str, limit: int = 300) -> str:
+    compact = " ".join(str(code or "").strip().split())
+    if len(compact) <= limit:
+        return compact
+    return compact[: limit - 3] + "..."
+
+
+def _kill_sandbox_process(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)  # type: ignore[name-defined]
+            except Exception:
+                proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
 def run_in_sandbox(code: str, timeout: float = 5.0) -> dict:
     """Chạy code Python tùy ý trong một tiến trình con cô lập."""
     import tempfile
     import time
 
-    if not isinstance(timeout, (int, float)) or not math.isfinite(float(timeout)) or float(timeout) <= 0:
-        return {"status": "error", "stdout": "", "stderr": "timeout must be a positive finite number", "duration_ms": 0}
+    if not isinstance(code, str) or not code.strip():
+        return {"status": "error", "stdout": "", "stderr": "code must be a non-empty Python string", "duration_ms": 0}
+    timeout_value, timeout_error = _sandbox_timeout_value(timeout)
+    if timeout_error:
+        return {"status": "error", "stdout": "", "stderr": timeout_error, "duration_ms": 0}
+    assert timeout_value is not None
+
+    try:
+        ast.parse(code)
+    except SyntaxError as exc:
+        return {
+            "status": "syntax_error",
+            "stdout": "",
+            "stderr": (
+                f"Python syntax error before sandbox launch: {exc.msg} "
+                f"(line {exc.lineno}, column {exc.offset}). "
+                "run_in_sandbox executes Python only; for JavaScript/TypeScript use the project test runner."
+            ),
+            "returncode": None,
+            "duration_ms": 0,
+            "language": "python",
+            "code_preview": _sandbox_preview(code),
+        }
     
     workspace = _get_active_workspace()
     sandbox_parent = os.path.join(workspace, ".harness_sandbox")
@@ -3281,25 +3346,27 @@ def run_in_sandbox(code: str, timeout: float = 5.0) -> dict:
     try:
         proc = subprocess.Popen(
             [sys.executable or "python", temp_path],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
             env=clean_env,
-            cwd=temp_dir
+            cwd=temp_dir,
+            start_new_session=(os.name != "nt"),
         )
         
         try:
-            out, err = proc.communicate(timeout=timeout)
+            out, err = proc.communicate(timeout=timeout_value)
             stdout = out
             stderr = err
             returncode = proc.returncode
         except subprocess.TimeoutExpired:
-            proc.kill()
+            _kill_sandbox_process(proc)
             out, err = proc.communicate()
             stdout = out
-            stderr = err + f"\n[Harness Sandbox Error] Lỗi quá thời gian chờ (Timeout > {timeout}s)"
+            stderr = err + f"\n[Harness Sandbox Error] Lỗi quá thời gian chờ (Timeout > {timeout_value}s)"
             status = "timeout"
             returncode = proc.returncode
             
@@ -3310,7 +3377,7 @@ def run_in_sandbox(code: str, timeout: float = 5.0) -> dict:
         duration_ms = int((time.perf_counter() - start_time) * 1000)
         try:
             if proc and proc.poll() is None:
-                proc.kill()
+                _kill_sandbox_process(proc)
         except Exception:
             pass
         for attempt in range(5):
@@ -3324,13 +3391,22 @@ def run_in_sandbox(code: str, timeout: float = 5.0) -> dict:
                     break
                 time.sleep(0.05)
             
-    return {
+    result = {
         "status": status,
         "stdout": stdout,
         "stderr": stderr,
         "returncode": returncode,
-        "duration_ms": duration_ms
+        "duration_ms": duration_ms,
+        "language": "python",
     }
+    if status == "timeout":
+        result.update({
+            "timeout_seconds": timeout_value,
+            "killed": True,
+            "code_preview": _sandbox_preview(code),
+            "hint": "Sandbox ran Python code but it did not finish before timeout; check infinite loops, blocking IO, long imports, or external subprocesses.",
+        })
+    return result
 
 
 class SimpleTFIDFSearch:

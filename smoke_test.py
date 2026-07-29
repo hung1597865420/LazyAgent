@@ -199,10 +199,15 @@ def check(name: str, cond: bool, detail: str = ""):
 import config
 import harness
 import support_tools as st
+import tools as tools_pkg
 import server
 import mcp_server
 from tools.workspace_context import workspace_scope
 check("import tất cả modules", True)
+missing_support_exports = sorted(set(tools_pkg._EXPORTS) - set(st._EXPORTS))
+check("support_tools exports cover tools package exports",
+      not missing_support_exports,
+      f"missing={missing_support_exports}")
 lazy_support_script = r"""
 import importlib.abc
 import sys
@@ -241,6 +246,11 @@ check("full setup scheduled task pins working directory",
       setup_task_pos >= 0
       and "-WorkingDirectory $Root" in harness_full_setup_text[setup_task_pos:setup_task_pos + 1800],
       harness_full_setup_text[setup_task_pos:setup_task_pos + 1800])
+check("full setup executes embedded payload without predictable temp ps1",
+      "HARNESS_FULL_SETUP_PS1" not in harness_full_setup_text
+      and "WriteAllText" not in harness_full_setup_text[:setup_toggle_pos]
+      and "[scriptblock]::Create" in harness_full_setup_text[:setup_toggle_pos],
+      harness_full_setup_text[:setup_toggle_pos])
 harness_toggle_text = Path("harness-toggle.bat").read_text(encoding="utf-8")
 toggle_transaction_pos = harness_toggle_text.find("function Update-Features")
 toggle_set_pos = harness_toggle_text.find("function Set-Feature")
@@ -341,7 +351,7 @@ expected = {"auto_trigger", "preflight_trigger", "tool_lifecycle", "prod_readine
             "goal_autopilot", "goal_supervisor", "goal_runner", "panel_review", "consult", "alt_implementation", "suggest_fix",
             "goal_runner_control", "run_ledger", "policy_profile", "agent_adapters", "context_auditor",
             "install_manifest", "adapter_parity_doctor", "mcp_inventory", "context_budget",
-            "router_quota_status",
+            "mcp_process_janitor", "router_quota_status",
             "ask_codebase_health", "patch_safety_check", "benchmark_runner", "harness_doctor", "lesson_curator",
             "ask_codebase", "quick_task", "run_single_agent", "list_agents",
             "wiki_ingest", "wiki_query", "wiki_lint", "security_autofix",
@@ -412,11 +422,16 @@ sf_workspace_a.mkdir(parents=True, exist_ok=True)
 sf_workspace_b.mkdir(parents=True, exist_ok=True)
 with workspace_scope(sf_workspace_a):
     sf_goal_key_a = mcp_server._single_flight_key("goal_autopilot", {"mode": "complete"})
+    sf_auto_key_a = mcp_server._single_flight_key("auto_trigger", {"stage": "final", "changed_files": ["same.py"]})
 with workspace_scope(sf_workspace_b):
     sf_goal_key_b = mcp_server._single_flight_key("goal_autopilot", {"mode": "complete"})
+    sf_auto_key_b = mcp_server._single_flight_key("auto_trigger", {"stage": "final", "changed_files": ["same.py"]})
 check("single-flight goal_autopilot complete tách workspace khác repo",
       sf_goal_key_a != sf_goal_key_b,
       f"a={sf_goal_key_a} b={sf_goal_key_b}")
+check("single-flight auto_trigger tách workspace khác repo",
+      sf_auto_key_a != sf_auto_key_b,
+      f"a={sf_auto_key_a} b={sf_auto_key_b}")
 coord_hb = asyncio.run(mcp_server.call_tool("session_heartbeat", {
     "session_id": "smoke-coord-main",
     "agent_kind": "smoke",
@@ -480,10 +495,33 @@ try:
 finally:
     coord_mod._connect = orig_coord_connect
 check("coordination status tools fail-soft khi DB locked",
-      locked_coord_status.get("status") == "degraded"
+      locked_coord_status.get("status") in {"degraded", "degraded_readonly"}
       and locked_active_sessions.get("status") == "degraded"
       and "database is locked" in locked_coord_status.get("error", ""),
       f"status={locked_coord_status} active={locked_active_sessions}")
+old_coord_features = os.environ.get("HARNESS_FEATURES_FILE")
+old_coord_override = os.environ.get("HARNESS_ALLOW_FEATURE_FILE_OVERRIDE")
+old_coord_env = os.environ.get("HARNESS_COORDINATION_ENABLED")
+try:
+    os.environ["HARNESS_FEATURES_FILE"] = str(SMOKE_DIR / "missing-coordination.features.json")
+    os.environ["HARNESS_ALLOW_FEATURE_FILE_OVERRIDE"] = "1"
+    os.environ.pop("HARNESS_COORDINATION_ENABLED", None)
+    check("coordination thiếu profile/env fail-closed",
+          coord_mod._coordination_enabled(Path.cwd()) is False,
+          "coordination should default disabled without a readable profile")
+finally:
+    if old_coord_features is None:
+        os.environ.pop("HARNESS_FEATURES_FILE", None)
+    else:
+        os.environ["HARNESS_FEATURES_FILE"] = old_coord_features
+    if old_coord_override is None:
+        os.environ.pop("HARNESS_ALLOW_FEATURE_FILE_OVERRIDE", None)
+    else:
+        os.environ["HARNESS_ALLOW_FEATURE_FILE_OVERRIDE"] = old_coord_override
+    if old_coord_env is None:
+        os.environ.pop("HARNESS_COORDINATION_ENABLED", None)
+    else:
+        os.environ["HARNESS_COORDINATION_ENABLED"] = old_coord_env
 check("coordination claim conflict và auto_trigger gate hoạt động",
       coord_claim_a_json.get("status") == "completed"
       and coord_claim_b_json.get("status") == "blocked_conflict"
@@ -510,6 +548,27 @@ coord_repo_a = SMOKE_DIR / "coord_repo_a"
 coord_repo_b = SMOKE_DIR / "coord_repo_b"
 coord_repo_a.mkdir(parents=True, exist_ok=True)
 coord_repo_b.mkdir(parents=True, exist_ok=True)
+old_coord_db_env = os.environ.pop("HARNESS_COORDINATION_DB", None)
+old_coord_db_mode = os.environ.pop("HARNESS_COORDINATION_DB_MODE", None)
+try:
+    coord_repo_a_db = coord_db_path(coord_repo_a)
+    coord_repo_b_db = coord_db_path(coord_repo_b)
+    os.environ["HARNESS_COORDINATION_DB_MODE"] = "global"
+    coord_global_a_db = coord_db_path(coord_repo_a)
+    coord_global_b_db = coord_db_path(coord_repo_b)
+finally:
+    if old_coord_db_env is not None:
+        os.environ["HARNESS_COORDINATION_DB"] = old_coord_db_env
+    if old_coord_db_mode is None:
+        os.environ.pop("HARNESS_COORDINATION_DB_MODE", None)
+    else:
+        os.environ["HARNESS_COORDINATION_DB_MODE"] = old_coord_db_mode
+check("coordination default DB shard theo repo/branch",
+      coord_repo_a_db != coord_repo_b_db
+      and coord_repo_a_db.parent.name == "coordination"
+      and coord_global_a_db == coord_global_b_db
+      and coord_global_a_db.name == "coordination.db",
+      f"a={coord_repo_a_db} b={coord_repo_b_db} global_a={coord_global_a_db} global_b={coord_global_b_db}")
 (coord_repo_a / "same.py").write_text("A = 1\n", encoding="utf-8")
 (coord_repo_b / "same.py").write_text("B = 1\n", encoding="utf-8")
 coord_repo_a_claim = coord_claim_files(["same.py"], session_id="smoke-repo-a", agent_kind="smoke", task="repo A edit", root=coord_repo_a)
@@ -640,8 +699,8 @@ try:
         coord_degraded_exit = 0
     except SystemExit as exc:
         coord_degraded_exit = int(exc.code or 0)
-    check("pre-commit coordination degraded fail-closed",
-          coord_degraded_exit == 1,
+    check("pre-commit coordination degraded fail-open",
+          coord_degraded_exit == 0,
           f"exit={coord_degraded_exit}")
 finally:
     install_hooks_mod._staged_review_inputs = old_staged_review_inputs
@@ -662,8 +721,8 @@ try:
         panel_down_exit = 0
     except SystemExit as exc:
         panel_down_exit = int(exc.code or 0)
-    check("pre-commit panel infrastructure error fail-closed",
-          panel_down_exit == 1,
+    check("pre-commit panel infrastructure error degraded fail-open",
+          panel_down_exit == 0,
           f"exit={panel_down_exit}")
 finally:
     st.panel_review = old_st_panel_review
@@ -684,8 +743,8 @@ try:
         panel_error_exit = 0
     except SystemExit as exc:
         panel_error_exit = int(exc.code or 0)
-    check("pre-commit panel error result fail-closed",
-          panel_error_exit == 1,
+    check("pre-commit panel error result degraded fail-open",
+          panel_error_exit == 0,
           f"exit={panel_error_exit}")
 finally:
     st.panel_review = old_st_panel_review
@@ -776,6 +835,24 @@ check("preflight_trigger không bắt nhầm guideline thành UI",
       and "hallmark_bridge" not in preflight_guideline_tools
       and preflight_guideline_json.get("ui_routes", {}).get("status") == "skipped",
       str(preflight_guideline_json)[:1000])
+preflight_ui_iteration_res = asyncio.run(mcp_server.call_tool("preflight_trigger", {
+    "task": "Chỉnh UI dashboard cho trang admin nhìn chuyên nghiệp hơn",
+    "changed_files": [],
+    "mode": "safe",
+}))
+preflight_ui_iteration_json = json.loads(preflight_ui_iteration_res[0].text)
+preflight_ui_iteration_tools = {
+    item.get("tool")
+    for item in preflight_ui_iteration_json.get("run_now", [])
+    if isinstance(item, dict)
+}
+check("preflight_trigger UI iteration không BA-loop hoặc gọi ask_codebase khi chưa có file",
+      "market_research_advisor" in preflight_ui_iteration_tools
+      and "ui_skill_router" in preflight_ui_iteration_tools
+      and "hallmark_bridge" in preflight_ui_iteration_tools
+      and "ba_discovery" not in preflight_ui_iteration_tools
+      and "ask_codebase" not in preflight_ui_iteration_tools,
+      str(preflight_ui_iteration_json)[:2000])
 preflight_login_bug_res = asyncio.run(mcp_server.call_tool("preflight_trigger", {
     "task": "fix login_bug in auth flow",
     "changed_files": ["auth.py"],
@@ -867,6 +944,16 @@ check("market_research_advisor không research đại khi domain/company/user c�
       and research_catalog_json.get("recommended_next_action") == "ask_user_before_research"
       and "EMS" in research_catalog_json.get("ambiguous_terms", {}),
       str(research_catalog_json)[:2000])
+ba_ui_smoke = asyncio.run(mcp_server.call_tool("ba_discovery", {
+    "task": "Chỉnh UI dashboard cho trang admin nhìn chuyên nghiệp hơn",
+}))
+ba_ui_json = json.loads(ba_ui_smoke[0].text)
+ba_ui_text = json.dumps(ba_ui_json.get("ba_brief", {}), ensure_ascii=False).lower()
+check("ba_discovery generic task không hardcode catalog/EMS brief",
+      "catalog item" not in ba_ui_text
+      and "wrong ems" not in ba_ui_text
+      and "source-of-truth" not in ba_ui_text,
+      str(ba_ui_json)[:2000])
 ba_clarified_smoke = asyncio.run(mcp_server.call_tool("ba_discovery", {
     "task": "catalog quản lý thiết bị cho hệ thống bảo trì tài sản",
     "company_type": "nhà máy sản xuất nội bộ",
@@ -1215,7 +1302,9 @@ async def _single_flight_smoke():
 check("call_tool rejects duplicate in-flight mutating calls",
       single_flight_calls == 1
       and '"calls": 1' in first_text
-      and "in_flight_duplicate" in second_text,
+      and "in_flight_duplicate" in second_text
+      and "retry_after_seconds" in second_text
+      and "stale_after_seconds" in second_text,
       f"calls={single_flight_calls} first={first_text} second={second_text}")
 check("call_tool canonicalizes mutating action for duplicate rejection",
       canonical_single_flight_calls == 1
@@ -1347,11 +1436,51 @@ async def _single_flight_cleanup_identity_smoke():
             await new_task
         async with mcp_server._tool_single_flight_lock():
             mcp_server._TOOL_SINGLE_FLIGHTS.pop(key, None)
+            mcp_server._TOOL_SINGLE_FLIGHT_STARTED.pop(key, None)
 
 
 check("call_tool single-flight cleanup is task-identity aware",
       asyncio.run(_single_flight_cleanup_identity_smoke()),
       "old task cleanup must not remove replacement task")
+
+
+async def _single_flight_stale_reject_smoke():
+    original_execute_tool = mcp_server._execute_tool
+    calls = 0
+
+    async def fake_execute_tool(name, args):
+        nonlocal calls
+        calls += 1
+        return mcp_server._json_response({"calls": calls, "fresh": True})
+
+    stale_task = asyncio.create_task(asyncio.sleep(30))
+    args = {"source": "stale-takeover"}
+    key = mcp_server._single_flight_key("wiki_ingest", args)
+    mcp_server._execute_tool = fake_execute_tool
+    try:
+        async with mcp_server._tool_single_flight_lock():
+            mcp_server._TOOL_SINGLE_FLIGHTS[key] = stale_task
+            mcp_server._TOOL_SINGLE_FLIGHT_STARTED[key] = time.monotonic() - mcp_server._single_flight_stale_seconds("wiki_ingest") - 1.0
+        result = await mcp_server.call_tool("wiki_ingest", args)
+        await asyncio.sleep(0)
+        return calls, stale_task.cancelled(), result[0].text
+    finally:
+        mcp_server._execute_tool = original_execute_tool
+        stale_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await stale_task
+        async with mcp_server._tool_single_flight_lock():
+            if mcp_server._TOOL_SINGLE_FLIGHTS.get(key) is stale_task:
+                mcp_server._TOOL_SINGLE_FLIGHTS.pop(key, None)
+            mcp_server._TOOL_SINGLE_FLIGHT_STARTED.pop(key, None)
+
+
+stale_takeover_calls, stale_task_cancelled, stale_takeover_text = asyncio.run(_single_flight_stale_reject_smoke())
+check("call_tool reject stale single-flight không chạy song song",
+      stale_takeover_calls == 0
+      and stale_task_cancelled is False
+      and '"stale_in_flight"' in stale_takeover_text.lower(),
+      f"calls={stale_takeover_calls} cancelled={stale_task_cancelled} text={stale_takeover_text}")
 
 
 async def _loop_scoped_async_primitives_smoke():
@@ -1576,6 +1705,7 @@ with temporary_no_goal_state():
 check("auto_trigger docs-only safe skip", json.loads(auto_res[0].text).get("status") == "skipped")
 auto_docs_secret_res = asyncio.run(mcp_server.call_tool("auto_trigger", {
     "changed_files": ["README.md"],
+    # pragma: test-secret - fake credential intentionally exercises redaction/routing.
     "diff": "+ AWS_SECRET_ACCESS_KEY=AKIAIOSFODNN7EXAMPLE\n+ allow_origins=['*']",
     "task": "document config examples",
     "stage": "post_edit",
@@ -1650,6 +1780,7 @@ check("prod_readiness_gate max không duplicate auto-managed heavy checks",
       and "provenance_checker" not in prod_max_specs,
       str(prod_max_specs))
 from tools.auto import (
+    auto_trigger as _auto_trigger_direct,
     _auto_max_tools,
     _auto_tool_timeout_seconds,
     _auto_total_timeout_seconds,
@@ -1734,6 +1865,94 @@ finally:
         os.environ.pop("HARNESS_AUTO_TOOL_TIMEOUT", None)
     else:
         os.environ["HARNESS_AUTO_TOOL_TIMEOUT"] = old_auto_timeout
+old_mcp_auto_timeout = mcp_server._mcp_auto_trigger_timeout
+orig_mcp_auto_trigger = mcp_server.st.auto_trigger
+async def _sleeping_auto_trigger(**kwargs):
+    await asyncio.sleep(1.0)
+    return {"unexpected": True}
+mcp_server.st.auto_trigger = _sleeping_auto_trigger
+mcp_server._mcp_auto_trigger_timeout = lambda: 0.05
+try:
+    r_auto_timeout = asyncio.run(mcp_server.call_tool("auto_trigger", {
+        "changed_files": ["mcp_server.py"],
+        "stage": "final",
+        "mode": "safe",
+    }))
+finally:
+    mcp_server.st.auto_trigger = orig_mcp_auto_trigger
+    mcp_server._mcp_auto_trigger_timeout = old_mcp_auto_timeout
+auto_timeout_json = json.loads(r_auto_timeout[0].text)
+check("auto_trigger MCP hard timeout trả degraded trước client timeout",
+      auto_timeout_json.get("status") == "degraded"
+      and auto_timeout_json.get("timeout") is True
+      and auto_timeout_json.get("error") == "auto_trigger_mcp_timeout",
+      str(auto_timeout_json))
+old_mcp_conflict_timeout = mcp_server._mcp_conflict_check_timeout
+orig_mcp_conflict_check = mcp_server.st.conflict_check
+def _sleeping_conflict_check(**kwargs):
+    time.sleep(1.0)
+    return {"unexpected": True}
+mcp_server.st.conflict_check = _sleeping_conflict_check
+mcp_server._mcp_conflict_check_timeout = lambda: 0.05
+try:
+    r_conflict_timeout = asyncio.run(mcp_server.call_tool("conflict_check", {
+        "files": ["mcp_server.py"],
+        "stage": "manual",
+    }))
+finally:
+    mcp_server.st.conflict_check = orig_mcp_conflict_check
+    mcp_server._mcp_conflict_check_timeout = old_mcp_conflict_timeout
+conflict_timeout_json = json.loads(r_conflict_timeout[0].text)
+check("conflict_check MCP hard timeout trả degraded trước client timeout",
+      conflict_timeout_json.get("status") == "degraded"
+      and conflict_timeout_json.get("timeout") is True
+      and conflict_timeout_json.get("error") == "conflict_check_mcp_timeout",
+      str(conflict_timeout_json))
+import tools.auto as auto_mod_for_panel_kwargs
+orig_auto_subprocess_job = auto_mod_for_panel_kwargs._run_subprocess_job
+captured_auto_jobs = []
+async def _capture_auto_job(name, module, function, kwargs):
+    captured_auto_jobs.append((name, module, function, kwargs))
+    return {"tool": name, "ok": True, "status": "completed"}
+auto_mod_for_panel_kwargs._run_subprocess_job = _capture_auto_job
+old_auto_llm = os.environ.get("HARNESS_AUTO_LLM")
+old_auto_features = os.environ.get("HARNESS_FEATURES_FILE")
+old_auto_override = os.environ.get("HARNESS_ALLOW_FEATURE_FILE_OVERRIDE")
+try:
+    os.environ["HARNESS_AUTO_LLM"] = "1"
+    os.environ.pop("HARNESS_FEATURES_FILE", None)
+    os.environ.pop("HARNESS_ALLOW_FEATURE_FILE_OVERRIDE", None)
+    with temporary_no_goal_state():
+        auto_panel_kwargs_res = asyncio.run(_auto_trigger_direct(
+            changed_files=["mcp_server.py", "tools/auto.py"],
+            task="final code review",
+            stage="final",
+            mode="safe",
+            auto_llm=True,
+            tool_timeout_s=40,
+            total_timeout_s=45,
+        ))
+finally:
+    auto_mod_for_panel_kwargs._run_subprocess_job = orig_auto_subprocess_job
+    if old_auto_llm is None:
+        os.environ.pop("HARNESS_AUTO_LLM", None)
+    else:
+        os.environ["HARNESS_AUTO_LLM"] = old_auto_llm
+    if old_auto_features is None:
+        os.environ.pop("HARNESS_FEATURES_FILE", None)
+    else:
+        os.environ["HARNESS_FEATURES_FILE"] = old_auto_features
+    if old_auto_override is None:
+        os.environ.pop("HARNESS_ALLOW_FEATURE_FILE_OVERRIDE", None)
+    else:
+        os.environ["HARNESS_ALLOW_FEATURE_FILE_OVERRIDE"] = old_auto_override
+panel_job = next((job for job in captured_auto_jobs if job[0] == "panel_review"), None)
+check("auto_trigger panel_review dùng fast và timeout thấp",
+      panel_job is not None
+      and panel_job[3].get("fast") is True
+      and 0 < float(panel_job[3].get("agent_timeout", 0)) <= 35.0
+      and auto_panel_kwargs_res.get("status") in {"completed", "degraded"},
+      f"panel_job={panel_job} result={auto_panel_kwargs_res}")
 old_auto_total_timeout = os.environ.get("HARNESS_AUTO_TOTAL_TIMEOUT")
 old_auto_max_tools = os.environ.get("HARNESS_AUTO_MAX_TOOLS")
 os.environ["HARNESS_AUTO_TOTAL_TIMEOUT"] = "999"
@@ -1802,6 +2021,7 @@ check("quick_task nhận alias task",
 from tools.gap_tools import _diff_symbol_changes, harness_trace_viewer as _harness_trace_viewer
 from tools.goal import GoalState
 from tools.runner import _acquire_runner_lock, _agent_prompt, _parse_porcelain_z, _parse_porcelain_z_bytes, _prod_gate_ok, _release_runner_lock
+from tools.auto import _goal_matches_current_task
 RUNNER_WORKSPACE = SMOKE_DIR / "runner_workspace"
 RUNNER_WORKSPACE.mkdir(exist_ok=True)
 (RUNNER_WORKSPACE / "README.md").write_text("# runner smoke\n", encoding="utf-8")
@@ -1826,6 +2046,23 @@ legacy_budget_goal = GoalState.from_dict({"goal": "legacy", "status": "budget_li
 check("goal state bỏ legacy budget_limited",
       legacy_budget_goal is not None and legacy_budget_goal.status == "blocked",
       str(legacy_budget_goal))
+stale_security_goal = GoalState(goal="kiểm tra bảo mật và git harness đầy đủ", checks_run=303)
+stale_security_goal.updated_at = time.time()
+goal_mismatch_ok, goal_mismatch_reason = _goal_matches_current_task(
+    stale_security_goal,
+    task="repo health review after lifecycle/process fixes",
+    files=["tools/auto.py"],
+    diff="",
+)
+goal_match_ok, goal_match_reason = _goal_matches_current_task(
+    stale_security_goal,
+    task="kiểm tra bảo mật và git harness",
+    files=["tools/security.py"],
+    diff="",
+)
+check("auto_trigger stale active goal không nhiễm task mới",
+      goal_mismatch_ok is False and goal_match_ok is True,
+      f"mismatch={goal_mismatch_reason} match={goal_match_reason}")
 old_project_dir_for_lock = os.environ.get("CLAUDE_PROJECT_DIR")
 os.environ["CLAUDE_PROJECT_DIR"] = str(RUNNER_WORKSPACE.resolve())
 runner_lock = _acquire_runner_lock()
@@ -1926,6 +2163,7 @@ ops_calls = {
     "install_manifest": {"action": "plan", "profile": "standard", "target": "codex"},
     "adapter_parity_doctor": {},
     "mcp_inventory": {"fragmented_only": False},
+    "mcp_process_janitor": {"dry_run": True},
     "context_budget": {"include_home": False},
     "ask_codebase_health": {"question": "smoke", "files": ["README.md"]},
     "benchmark_runner": {"tasks": ["smoke benchmark"], "mode": "safe", "dry_run": True},
@@ -1970,6 +2208,7 @@ ops_redacted = ops_mod._redact_value({
         "Authorization: Bearer abcdef123456",
         "https://user:pass@example.com/path",
         "--api-key=sk-proj-abcdefghijklmnopqrstuvwxyz",
+        # pragma: test-secret - fake tokens intentionally exercise redaction.
         "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz",
         "ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz",
     ],
@@ -1978,9 +2217,178 @@ check("ops redacts inline command/args secrets",
       "sk-live-123" not in str(ops_redacted)
       and "abcdef123456" not in str(ops_redacted)
       and "user:pass" not in str(ops_redacted)
+      # pragma: test-secret - fake token assertion intentionally checks redaction.
       and "ghp_abcdefghijklmnopqrstuvwxyz" not in str(ops_redacted)
       and "sk-ant-api03-abcdefghijklmnopqrstuvwxyz" not in str(ops_redacted),
       str(ops_redacted))
+import tools.quality as quality_mod
+old_ci_llm_analyze = quality_mod._llm_analyze
+ci_context_seen = {"workflow": False}
+async def _fake_ci_llm_analyze(prompt, ctx, role):
+    ci_context_seen["workflow"] = ".github" in ctx.replace("\\", "/") and "harness-smoke.yml" in ctx
+    return '{"findings": [], "summary": "ok"}'
+try:
+    quality_mod._llm_analyze = _fake_ci_llm_analyze
+    ci_detect_res = asyncio.run(quality_mod.ci_pipeline_validator())
+finally:
+    quality_mod._llm_analyze = old_ci_llm_analyze
+check("ci_pipeline_validator auto-detects GitHub workflow on Windows paths",
+      ci_context_seen["workflow"]
+      and "No CI files found" not in str(ci_detect_res)
+      and not any("Không tìm thấy CI" in str(w) for w in ci_detect_res.get("warnings", [])),
+      str(ci_detect_res))
+janitor_now = time.time()
+janitor_workspace = str(SMOKE_DIR.resolve())
+janitor_other_workspace = str((SMOKE_DIR / "other-repo").resolve())
+janitor_alive_parent = 90000
+janitor_dead_parent = 99999
+janitor_pids = {os.getpid(), 91001, 91002, 91003, 91004, 91005, 91006, 91007, 91008, janitor_alive_parent}
+janitor_runtime = {"status": "completed", "processes": [
+    {"pid": os.getpid(), "current_repo": True, "parent_pid": janitor_alive_parent, "created_ts": janitor_now - 1000},
+    {"pid": 91001, "current_repo": True, "parent_pid": janitor_alive_parent, "created_ts": janitor_now - 1000},
+    {"pid": 91002, "current_repo": True, "parent_pid": janitor_alive_parent, "created_ts": janitor_now - 1000},
+    {"pid": 91003, "current_repo": True, "parent_pid": janitor_alive_parent, "created_ts": janitor_now - 1000},
+    {"pid": 91004, "current_repo": True, "parent_pid": janitor_alive_parent, "created_ts": janitor_now - 1000},
+    {"pid": 91005, "current_repo": True, "parent_pid": janitor_dead_parent, "created_ts": janitor_now - 1000},
+    {"pid": 91006, "current_repo": True, "parent_pid": janitor_alive_parent, "created_ts": janitor_now - 1100},
+    {"pid": 91007, "current_repo": True, "parent_pid": janitor_alive_parent, "created_ts": janitor_now - 900},
+    {"pid": 91008, "current_repo": True, "parent_pid": janitor_alive_parent, "created_ts": janitor_now - 800},
+]}
+janitor_heartbeats = {
+    os.getpid(): {"pid": os.getpid(), "server_file": str(ops_mod.HARNESS_SERVER_FILE.resolve()), "workspace": janitor_workspace, "heartbeat_ts": janitor_now},
+    91001: {"pid": 91001, "server_file": str(ops_mod.HARNESS_SERVER_FILE.resolve()), "workspace": janitor_workspace, "heartbeat_ts": janitor_now - 600},
+    91002: {"pid": 91002, "server_file": str(ops_mod.HARNESS_SERVER_FILE.resolve()), "workspace": janitor_workspace, "heartbeat_ts": janitor_now - 5},
+    91003: {"pid": 91003, "server_file": str(ops_mod.HARNESS_SERVER_FILE.resolve()), "workspace": janitor_workspace, "heartbeat_ts": janitor_now - 500},
+    91004: {"pid": 91004, "server_file": str(ops_mod.HARNESS_SERVER_FILE.resolve()), "workspace": janitor_other_workspace, "heartbeat_ts": janitor_now - 1000},
+}
+old_live_pid_set = ops_mod._live_pid_set
+old_read_mcp_heartbeats = ops_mod._read_mcp_heartbeats
+try:
+    ops_mod._live_pid_set = lambda: set(janitor_pids)
+    ops_mod._read_mcp_heartbeats = lambda live_pids=None: dict(janitor_heartbeats)
+    with workspace_scope(SMOKE_DIR.resolve()):
+        janitor_candidates, janitor_observed = ops_mod._mcp_janitor_plan(
+            janitor_runtime,
+            max_per_repo=2,
+            stale_seconds=300,
+            no_heartbeat_seconds=300,
+            parent_dead_seconds=30,
+        )
+finally:
+    ops_mod._live_pid_set = old_live_pid_set
+    ops_mod._read_mcp_heartbeats = old_read_mcp_heartbeats
+janitor_candidate_pids = {item.get("pid") for item in janitor_candidates}
+janitor_other = next((item for item in janitor_observed if item.get("pid") == 91004), {})
+check("mcp_process_janitor planner chọn đúng stale/parent-dead/unknown over-cap",
+      janitor_candidate_pids == {91001, 91003, 91005, 91006},
+      f"candidates={janitor_candidates}")
+check("mcp_process_janitor planner không dọn current process hoặc repo khác",
+      os.getpid() not in janitor_candidate_pids
+      and 91004 not in janitor_candidate_pids
+      and janitor_other.get("heartbeat_same_workspace") is False,
+      f"candidates={janitor_candidates}, other={janitor_other}")
+janitor_invalid_res = asyncio.run(mcp_server.call_tool("mcp_process_janitor", {
+    "dry_run": False,
+    "max_per_repo": 0,
+    "stale_seconds": -1,
+    "no_heartbeat_seconds": -1,
+    "parent_dead_seconds": -1,
+}))
+janitor_invalid_json = json.loads(janitor_invalid_res[0].text)
+check("mcp_process_janitor MCP boundary reject tham số unsafe",
+      janitor_invalid_json.get("error") == "invalid_argument",
+      str(janitor_invalid_json))
+janitor_destructive_res = asyncio.run(mcp_server.call_tool("mcp_process_janitor", {
+    "dry_run": False,
+    "max_per_repo": 3,
+    "stale_seconds": 300,
+    "no_heartbeat_seconds": 300,
+    "parent_dead_seconds": 30,
+}))
+janitor_destructive_json = json.loads(janitor_destructive_res[0].text)
+check("mcp_process_janitor direct destructive cần opt-in",
+      janitor_destructive_json.get("status") == "disabled",
+      str(janitor_destructive_json))
+try:
+    ops_mod._live_pid_set = lambda: set(janitor_pids)
+    ops_mod._read_mcp_heartbeats = lambda live_pids=None: dict(janitor_heartbeats)
+    with workspace_scope(SMOKE_DIR.resolve()):
+        clamped_candidates, _clamped_observed = ops_mod._mcp_janitor_plan(
+            janitor_runtime,
+            max_per_repo=0,
+            stale_seconds=-1,
+            no_heartbeat_seconds=-1,
+            parent_dead_seconds=-1,
+        )
+finally:
+    ops_mod._live_pid_set = old_live_pid_set
+    ops_mod._read_mcp_heartbeats = old_read_mcp_heartbeats
+clamped_candidate_pids = {item.get("pid") for item in clamped_candidates}
+check("mcp_process_janitor direct planner clamp tham số unsafe",
+      91002 not in clamped_candidate_pids and os.getpid() not in clamped_candidate_pids,
+      f"candidates={clamped_candidates}")
+outdated_pid = 91009
+outdated_runtime = {"status": "completed", "processes": [
+    {"pid": outdated_pid, "current_repo": True, "parent_pid": janitor_alive_parent, "created_ts": janitor_now - 86400},
+]}
+outdated_heartbeats = {
+    outdated_pid: {
+        "pid": outdated_pid,
+        "server_file": str(ops_mod.HARNESS_SERVER_FILE.resolve()),
+        "workspace": janitor_workspace,
+        "heartbeat_ts": janitor_now - 600,
+    },
+}
+try:
+    ops_mod._live_pid_set = lambda: {outdated_pid, janitor_alive_parent}
+    ops_mod._read_mcp_heartbeats = lambda live_pids=None: dict(outdated_heartbeats)
+    with workspace_scope(SMOKE_DIR.resolve()):
+        outdated_candidates, outdated_observed = ops_mod._mcp_janitor_plan(
+            outdated_runtime,
+            max_per_repo=3,
+            stale_seconds=300,
+            no_heartbeat_seconds=300,
+            parent_dead_seconds=30,
+        )
+finally:
+    ops_mod._live_pid_set = old_live_pid_set
+    ops_mod._read_mcp_heartbeats = old_read_mcp_heartbeats
+check("mcp_process_janitor planner dọn stale process cũ sau khi harness update",
+      {item.get("pid") for item in outdated_candidates} == {outdated_pid}
+      and "outdated_stale_mcp_process" in (outdated_candidates[0].get("janitor_reasons") if outdated_candidates else []),
+      f"candidates={outdated_candidates}, observed={outdated_observed}")
+foreign_stale_pids = {92001, 92002, 92003, 92004, 92005}
+foreign_stale_runtime = {"status": "completed", "processes": [
+    {"pid": pid, "current_repo": True, "parent_pid": janitor_alive_parent, "created_ts": janitor_now - (1000 + pid - 92000)}
+    for pid in sorted(foreign_stale_pids)
+]}
+foreign_stale_heartbeats = {
+    pid: {
+        "pid": pid,
+        "server_file": str(ops_mod.HARNESS_SERVER_FILE.resolve()),
+        "workspace": str((SMOKE_DIR / f"other-repo-{pid}").resolve()),
+        "heartbeat_ts": janitor_now - (4000 + pid - 92000),
+    }
+    for pid in foreign_stale_pids
+}
+try:
+    ops_mod._live_pid_set = lambda: set(foreign_stale_pids) | {janitor_alive_parent}
+    ops_mod._read_mcp_heartbeats = lambda live_pids=None: dict(foreign_stale_heartbeats)
+    with workspace_scope(SMOKE_DIR.resolve()):
+        foreign_stale_candidates, foreign_stale_observed = ops_mod._mcp_janitor_plan(
+            foreign_stale_runtime,
+            max_per_repo=2,
+            stale_seconds=300,
+            no_heartbeat_seconds=300,
+            parent_dead_seconds=30,
+        )
+finally:
+    ops_mod._live_pid_set = old_live_pid_set
+    ops_mod._read_mcp_heartbeats = old_read_mcp_heartbeats
+check("mcp_process_janitor dọn stale workspace khác khi tổng harness process vượt cap",
+      len(foreign_stale_candidates) == 3
+      and all("foreign_workspace_heartbeat_stale_over_harness_cap" in item.get("janitor_reasons", []) for item in foreign_stale_candidates),
+      f"candidates={foreign_stale_candidates}, observed={foreign_stale_observed}")
 balanced_policy_smoke = asyncio.run(mcp_server.call_tool("policy_profile", {"profile": "balanced"}))
 balanced_policy_json = json.loads(balanced_policy_smoke[0].text)
 heavy_policy_smoke = asyncio.run(mcp_server.call_tool("policy_profile", {"profile": "heavy"}))
@@ -2271,6 +2679,7 @@ hook_secret_diff = "\n".join([
     "--- a/.env",
     "+++ b/.env",
     "@@ -1 +1 @@",
+    # pragma: test-secret - fake diff secret intentionally exercises hook redaction.
     "+ROUTER_API_KEY=sk-live-secret",
     "diff --git a/app.py b/app.py",
     "+token='abc123'",
@@ -2292,12 +2701,42 @@ check("pre-commit hook redacts generic credential patterns",
       and "npm_secret" not in hook_generic_redaction,
       hook_generic_redaction)
 hook_pem_redaction = install_hooks._redact_text(
+    # pragma: test-secret - fake PEM block intentionally exercises redaction.
     "PRIVATE_KEY='''-----BEGIN PRIVATE KEY-----\nBASE64SECRET\n-----END PRIVATE KEY-----'''"
 )
 check("pre-commit hook redacts embedded PEM blocks",
       "BASE64SECRET" not in hook_pem_redaction
       and "REDACTED" in hook_pem_redaction,
       hook_pem_redaction)
+secret_prod_marker_file = SMOKE_DIR / "prod_config.py"
+secret_fixture_marker_file = SMOKE_DIR / "tests" / "fixture_secret_test.py"
+secret_fixture_marker_file.parent.mkdir(parents=True, exist_ok=True)
+secret_prod_marker_file.write_text(
+    "# pragma: test-secret\nROUTER_API_KEY='sk-prodsecret1234567890abcdef'\n",
+    encoding="utf-8",
+)
+secret_fixture_marker_file.write_text(
+    "# pragma: test-secret\nROUTER_API_KEY='sk-fixturesecret1234567890abcdef'\n",
+    encoding="utf-8",
+)
+secret_marker_scan = asyncio.run(st.secret_scanner(paths=[
+    str(secret_prod_marker_file),
+    str(secret_fixture_marker_file),
+]))
+secret_marker_files = {item.get("file") for item in secret_marker_scan.get("findings", [])}
+check("secret_scanner test-secret marker chỉ áp dụng cho test/fixture path",
+      os.path.relpath(secret_prod_marker_file, Path.cwd()) in secret_marker_files
+      and os.path.relpath(secret_fixture_marker_file, Path.cwd()) not in secret_marker_files,
+      str(secret_marker_scan))
+nosec_secret_file = SMOKE_DIR / "nosec_secret.py"
+nosec_secret_file.write_text(
+    "# nosec: unrelated scanner marker\nAWS_KEY = 'AKIA1234567890ABCDEF'\n",
+    encoding="utf-8",
+)
+nosec_secret_scan = asyncio.run(st.secret_scanner(paths=[str(nosec_secret_file)]))
+check("secret_scanner không cho # nosec che secret thật",
+      any(item.get("type") == "aws_access_key" for item in nosec_secret_scan.get("findings", [])),
+      str(nosec_secret_scan))
 hook_big_context = install_hooks._staged_file_context(
     ["README.md"],
     total_cap=200,
@@ -2665,6 +3104,10 @@ old_auto_mode_for_watch = os.environ.get("HARNESS_AUTO_MODE")
 old_auto_llm_for_watch = os.environ.get("HARNESS_AUTO_LLM")
 old_auto_pilot_for_watch = os.environ.get("HARNESS_AUTO_PILOT")
 old_static_llm_for_watch = os.environ.get("HARNESS_STATIC_LLM")
+old_llm_enabled_for_watch = os.environ.get("HARNESS_LLM_ENABLED")
+old_finops_enabled_for_watch = os.environ.get("HARNESS_FINOPS_ENABLED")
+old_hooks_enabled_for_watch = os.environ.get("HARNESS_HOOKS_ENABLED")
+old_lessons_enabled_for_watch = os.environ.get("HARNESS_LESSONS_ENABLED")
 old_features_file = os.environ.get("HARNESS_FEATURES_FILE")
 old_features_override = os.environ.get("HARNESS_ALLOW_FEATURE_FILE_OVERRIDE")
 old_harness_watch_root = os.environ.get("HARNESS_WATCH_ROOT")
@@ -2779,6 +3222,7 @@ try:
             "finops": {"enabled": False},
             "hooks": {"enabled": False},
             "lessons": {"enabled": False},
+            "coordination": {"enabled": False},
             "auto_watch": {"enabled": True, "mode": "max", "llm": True},
             "auto_pilot": {"enabled": False, "mode": "safe", "llm": False},
             "static_llm": True,
@@ -2797,7 +3241,18 @@ try:
               and bool_flag("HARNESS_LLM_ENABLED", False, root=watch_root) is True
               and bool_flag("HARNESS_FINOPS_ENABLED", True, root=watch_root) is False
               and bool_flag("HARNESS_HOOKS_ENABLED", True, root=watch_root) is False
-              and bool_flag("HARNESS_LESSONS_ENABLED", True, root=watch_root) is False)
+              and bool_flag("HARNESS_LESSONS_ENABLED", True, root=watch_root) is False
+              and bool_flag("HARNESS_COORDINATION_ENABLED", True, root=watch_root) is False)
+        old_coord_enabled_env = os.environ.pop("HARNESS_COORDINATION_ENABLED", None)
+        try:
+            features_file.write_text(json.dumps({
+                "coordination": {"enabled": True},
+            }), encoding="utf-8")
+            check("runtime feature file enables coordination without env override",
+                  bool_flag("HARNESS_COORDINATION_ENABLED", False, root=watch_root) is True)
+        finally:
+            if old_coord_enabled_env is not None:
+                os.environ["HARNESS_COORDINATION_ENABLED"] = old_coord_enabled_env
         os.environ.pop("HARNESS_FEATURES_FILE", None)
         global_candidates = control_file_paths(root=watch_root)
         check("runtime feature resolver is global-first",
@@ -2805,6 +3260,24 @@ try:
               and global_candidates[0].name == CONTROL_FILE
               and global_candidates[0].parent == (Path.home() / ".agent-harness"),
               [str(p) for p in global_candidates])
+        import runtime_flags as runtime_flags_mod
+        from unittest import mock
+        old_home_env = {key: os.environ.get(key) for key in ("HOME", "USERPROFILE")}
+        try:
+            os.environ.pop("HOME", None)
+            os.environ.pop("USERPROFILE", None)
+            with mock.patch.object(runtime_flags_mod.Path, "home", side_effect=RuntimeError("no home")):
+                no_home_paths = runtime_flags_mod.control_file_paths(root=watch_root)
+                no_home_coord = runtime_flags_mod.bool_flag("HARNESS_COORDINATION_ENABLED", False, root=watch_root)
+        finally:
+            for key, value in old_home_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        check("runtime feature resolver thiếu home fail-closed",
+              no_home_paths == [] and no_home_coord is False,
+              f"paths={no_home_paths} coord={no_home_coord}")
         workspace_a = watch_root / "workspace_a"
         workspace_b = watch_root / "workspace_b"
         workspace_c = watch_root / "workspace_c"
@@ -2825,6 +3298,16 @@ try:
               active_workspace_root(default=workspace_b) == workspace_c.resolve(),
               str(active_workspace_root(default=workspace_b)))
         os.environ["HARNESS_FEATURES_FILE"] = str(features_file)
+
+        features_file.write_text('{"llm":{"enabled":NaN},"hooks":{"enabled":2},"lessons":{"enabled":-1},"auto_pilot":{"enabled":1},"auto_watch":{"enabled":0}}', encoding="utf-8")
+        os.environ["HARNESS_LLM_ENABLED"] = "0"
+        check("runtime feature numeric bools chỉ nhận finite 0/1",
+              bool_flag("HARNESS_LLM_ENABLED", False, root=watch_root) is False
+              and bool_flag("HARNESS_HOOKS_ENABLED", False, root=watch_root) is False
+              and bool_flag("HARNESS_LESSONS_ENABLED", False, root=watch_root) is False
+              and bool_flag("HARNESS_AUTO_PILOT", False, root=watch_root) is True
+              and bool_flag("HARNESS_AUTO_WATCH", True, root=watch_root) is False,
+              features_file.read_text(encoding="utf-8"))
 
         features_file.write_text("{not json", encoding="utf-8")
         os.environ["HARNESS_AUTO_WATCH"] = "1"
@@ -2858,6 +3341,10 @@ finally:
         ("HARNESS_AUTO_LLM", old_auto_llm_for_watch),
         ("HARNESS_AUTO_PILOT", old_auto_pilot_for_watch),
         ("HARNESS_STATIC_LLM", old_static_llm_for_watch),
+        ("HARNESS_LLM_ENABLED", old_llm_enabled_for_watch),
+        ("HARNESS_FINOPS_ENABLED", old_finops_enabled_for_watch),
+        ("HARNESS_HOOKS_ENABLED", old_hooks_enabled_for_watch),
+        ("HARNESS_LESSONS_ENABLED", old_lessons_enabled_for_watch),
         ("HARNESS_WATCH_ROOT", old_harness_watch_root),
         ("CLAUDE_PROJECT_DIR", old_claude_project_dir),
         ("WORKSPACE_ROOT", old_workspace_root_env),
@@ -2962,15 +3449,19 @@ from pathlib import Path
 import auto_watch
 
 lock = Path(sys.argv[1])
-token = auto_watch._acquire_lock(lock, ttl=0.01)
+start_at = float(sys.argv[2])
+while time.time() < start_at:
+    time.sleep(0.001)
+token = auto_watch._acquire_lock(lock, ttl=10.0)
 print(json.dumps({"ok": bool(token), "token": token}), flush=True)
 if token:
     time.sleep(3.0)
     auto_watch._release_lock(lock, token)
 """
+recover_race_start = time.time() + 0.75
 recover_procs = [
     subprocess.Popen(
-        [sys.executable, "-c", recover_race_script, str(recover_race_lock)],
+        [sys.executable, "-c", recover_race_script, str(recover_race_lock), str(recover_race_start)],
         cwd=str(Path.cwd()),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -2980,7 +3471,13 @@ recover_procs = [
 ]
 recover_results = []
 for proc in recover_procs:
-    out, err = proc.communicate(timeout=10)
+    try:
+        out, err = proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate(timeout=5)
+        recover_results.append({"ok": False, "error": f"TimeoutExpired after 30s: {err or out}"})
+        continue
     try:
         recover_results.append(json.loads(out.strip().splitlines()[-1]))
     except Exception:
@@ -3046,6 +3543,79 @@ check("auto_watch log redact secret keys", "super-secret" not in watch_log and "
 import harness_hook
 import contextlib
 import io
+old_hook_stdin = sys.stdin
+old_hook_max_stdin = harness_hook.MAX_HOOK_STDIN_BYTES
+old_hook_timeout = harness_hook.HOOK_STDIN_TIMEOUT_SECONDS
+try:
+    sys.stdin = io.StringIO(json.dumps({"cwd": str(SMOKE_DIR), "prompt": "hook payload smoke"}))
+    check("harness_hook payload đọc JSON bình thường",
+          harness_hook._payload().get("prompt") == "hook payload smoke",
+          "normal payload failed")
+    harness_hook.MAX_HOOK_STDIN_BYTES = 16
+    sys.stdin = io.StringIO("x" * 32)
+    check("harness_hook payload quá lớn fail-open",
+          harness_hook._payload() == {},
+          "oversized payload should return empty dict")
+
+    class BlockingStdin:
+        def read(self, _size=-1):
+            time.sleep(0.4)
+            return "{}"
+
+    harness_hook.HOOK_STDIN_TIMEOUT_SECONDS = 0.05
+    sys.stdin = BlockingStdin()
+    hook_block_start = time.time()
+    hook_block_payload = harness_hook._payload()
+    hook_block_elapsed = time.time() - hook_block_start
+    check("harness_hook payload bị giữ pipe không treo",
+          hook_block_payload == {} and hook_block_elapsed < 0.25,
+          f"payload={hook_block_payload}, elapsed={hook_block_elapsed:.3f}")
+finally:
+    sys.stdin = old_hook_stdin
+    harness_hook.MAX_HOOK_STDIN_BYTES = old_hook_max_stdin
+    harness_hook.HOOK_STDIN_TIMEOUT_SECONDS = old_hook_timeout
+hook_missing_profile_root = SMOKE_DIR / "hook_missing_profile"
+hook_missing_profile_root.mkdir(parents=True, exist_ok=True)
+old_stdin = sys.stdin
+old_register_project = harness_hook._register_project
+missing_profile_register_calls = []
+old_missing_profile_env = {key: os.environ.get(key) for key in (
+    "HARNESS_FEATURES_FILE",
+    "HARNESS_ALLOW_FEATURE_FILE_OVERRIDE",
+    "HARNESS_HOOKS_ENABLED",
+    "HARNESS_LESSONS_ENABLED",
+    "HARNESS_PROFILE",
+)}
+try:
+    harness_hook._register_project = lambda root: missing_profile_register_calls.append(str(root))
+    os.environ["HARNESS_FEATURES_FILE"] = str(hook_missing_profile_root / "missing.features.json")
+    os.environ["HARNESS_ALLOW_FEATURE_FILE_OVERRIDE"] = "1"
+    for key in ("HARNESS_HOOKS_ENABLED", "HARNESS_LESSONS_ENABLED", "HARNESS_PROFILE"):
+        os.environ.pop(key, None)
+    sys.stdin = io.StringIO(json.dumps({
+        "cwd": str(hook_missing_profile_root),
+        "prompt": "implement a large feature and write lessons",
+    }))
+    missing_profile_out = io.StringIO()
+    with contextlib.redirect_stdout(missing_profile_out):
+        missing_profile_rc = harness_hook.main()
+    missing_profile_context = json.loads(missing_profile_out.getvalue())["hookSpecificOutput"]["additionalContext"]
+    check("harness_hook thiếu profile fail-closed",
+          missing_profile_rc == 0
+          and "profile: off" in missing_profile_context
+          and "llm.enabled: False" in missing_profile_context
+          and "hooks.enabled: False" in missing_profile_context
+          and "Harness pre-code lifecycle snapshot" not in missing_profile_context
+          and not missing_profile_register_calls,
+          missing_profile_context[:1200] + f" register_calls={missing_profile_register_calls}")
+finally:
+    sys.stdin = old_stdin
+    harness_hook._register_project = old_register_project
+    for key, value in old_missing_profile_env.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
 h_root = SMOKE_DIR / "hook_profile"
 h_root.mkdir(parents=True, exist_ok=True)
 hook_features_file = h_root / "harness.features.json"
@@ -3420,10 +3990,28 @@ check("Codex MCP table header có comment vẫn upsert đúng",
       codex_comment_err == 0
       and list(codex_comment_data.get("mcp_servers", {}).keys()) == ["agent-harness"],
       codex_comment_cfg.read_text(encoding="utf-8"))
+lesson_hook_decoded = ""
+if "-EncodedCommand " in merge_settings.LESSON_HOOK_CMD:
+    try:
+        import base64
+
+        lesson_hook_decoded = base64.b64decode(
+            merge_settings.LESSON_HOOK_CMD.rsplit("-EncodedCommand ", 1)[-1].strip()
+        ).decode("utf-16le", errors="replace")
+    except Exception as exc:
+        lesson_hook_decoded = f"decode failed: {exc}"
 check("lesson hook command quote an toàn",
-      str(Path(sys.executable)) in merge_settings.LESSON_HOOK_CMD
-      and "harness_hook.py" in merge_settings.LESSON_HOOK_CMD,
-      merge_settings.LESSON_HOOK_CMD)
+      (
+          str(Path(sys.executable)) in merge_settings.LESSON_HOOK_CMD
+          and "harness_hook.py" in merge_settings.LESSON_HOOK_CMD
+      )
+      or (
+          "powershell.exe" in merge_settings.LESSON_HOOK_CMD
+          and "-EncodedCommand " in merge_settings.LESSON_HOOK_CMD
+          and str(Path(sys.executable)) in lesson_hook_decoded
+          and "harness_hook.py" in lesson_hook_decoded
+      ),
+      merge_settings.LESSON_HOOK_CMD + "\nDECODED:\n" + lesson_hook_decoded)
 toml_escaped = merge_settings._toml_basic_string('C:/repo "quote"/line\nmcp_server.py')
 check("TOML basic string escape quote/newline",
       toml_escaped.startswith('"')
@@ -4483,6 +5071,92 @@ check("dependency_upgrader timeout không báo latest giả",
 # 23. schema_drift test
 r_schema = asyncio.run(st.schema_drift())
 check("schema_drift chạy được", "drift_detected" in r_schema or "drift" in r_schema, str(r_schema))
+import tools.analysis as analysis_mod
+r_schema_bad_baseline_list = asyncio.run(analysis_mod.schema_drift(baseline_schema="[]"))
+r_schema_bad_baseline_nested = asyncio.run(analysis_mod.schema_drift(baseline_schema='{"models.py": []}'))
+check("schema_drift baseline_schema sai shape không crash",
+      any("shape" in w for w in r_schema_bad_baseline_list.get("warnings", []))
+      and any("shape" in w for w in r_schema_bad_baseline_nested.get("warnings", [])),
+      str({"list": r_schema_bad_baseline_list, "nested": r_schema_bad_baseline_nested}))
+schema_skip_name_root = Path(os.environ.get("TEMP", ".")) / f"harness_my.gitlab-project_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+schema_skip_name_root.mkdir(parents=True, exist_ok=True)
+(schema_skip_name_root / "model.py").write_text(
+    "class BaseModel: pass\nclass Item(BaseModel):\n    name: str\n",
+    encoding="utf-8",
+)
+original_analysis_root = analysis_mod.WORKSPACE_ROOT
+try:
+    analysis_mod.WORKSPACE_ROOT = str(schema_skip_name_root.resolve())
+    r_schema_skip_name = asyncio.run(analysis_mod.schema_drift())
+finally:
+    analysis_mod.WORKSPACE_ROOT = original_analysis_root
+    shutil.rmtree(schema_skip_name_root, ignore_errors=True)
+check("schema_drift không skip nhầm workspace có .git trong tên",
+      "model.py" in r_schema_skip_name.get("current_schema", {}),
+      str(r_schema_skip_name))
+schema_atomic_root = SMOKE_DIR / "schema_atomic_workspace"
+schema_atomic_root.mkdir(exist_ok=True)
+(schema_atomic_root / "models.py").write_text(
+    "class BaseModel: pass\nclass Item(BaseModel):\n    name: str\n",
+    encoding="utf-8",
+)
+original_analysis_root = analysis_mod.WORKSPACE_ROOT
+try:
+    analysis_mod.WORKSPACE_ROOT = str(schema_atomic_root.resolve())
+    r_schema_atomic = asyncio.run(analysis_mod.schema_drift())
+    with open(schema_atomic_root / ".harness_schema_baseline.json", "r", encoding="utf-8") as f:
+        schema_atomic_data = json.load(f)
+finally:
+    analysis_mod.WORKSPACE_ROOT = original_analysis_root
+check("schema_drift tạo baseline atomic JSON hợp lệ",
+      "models.py" in schema_atomic_data and "Item" in schema_atomic_data["models.py"],
+      str(r_schema_atomic))
+schema_symlink_root = Path(os.environ.get("TEMP", ".")) / f"harness_schema_symlink_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+schema_symlink_root.mkdir(parents=True, exist_ok=True)
+outside_schema_file = Path(os.environ.get("TEMP", ".")) / f"harness_outside_schema_{os.getpid()}_{uuid.uuid4().hex[:8]}.py"
+outside_baseline_file = Path(os.environ.get("TEMP", ".")) / f"harness_outside_baseline_{os.getpid()}_{uuid.uuid4().hex[:8]}.json"
+outside_schema_file.write_text(
+    "class BaseModel: pass\nclass OutsideModel(BaseModel):\n    secret: str\n",
+    encoding="utf-8",
+)
+outside_baseline_file.write_text(
+    json.dumps({"outside.py": {"SecretModel": [{"name": "token", "type": "str"}]}}),
+    encoding="utf-8",
+)
+schema_symlink_supported = True
+schema_symlink_result: dict = {}
+schema_baseline_symlink_result: dict = {}
+try:
+    os.symlink(outside_schema_file, schema_symlink_root / "leak.py")
+    baseline_link_root = schema_symlink_root / "baseline-link"
+    baseline_link_root.mkdir()
+    os.symlink(outside_baseline_file, baseline_link_root / ".harness_schema_baseline.json")
+    original_analysis_root = analysis_mod.WORKSPACE_ROOT
+    try:
+        analysis_mod.WORKSPACE_ROOT = str(schema_symlink_root.resolve())
+        schema_symlink_result = asyncio.run(analysis_mod.schema_drift())
+        analysis_mod.WORKSPACE_ROOT = str(baseline_link_root.resolve())
+        schema_baseline_symlink_result = asyncio.run(analysis_mod.schema_drift())
+    finally:
+        analysis_mod.WORKSPACE_ROOT = original_analysis_root
+except (OSError, NotImplementedError):
+    schema_symlink_supported = False
+finally:
+    shutil.rmtree(schema_symlink_root, ignore_errors=True)
+    with contextlib.suppress(OSError):
+        outside_schema_file.unlink()
+    with contextlib.suppress(OSError):
+        outside_baseline_file.unlink()
+check("schema_drift không follow symlink .py ra ngoài workspace",
+      (not schema_symlink_supported) or not schema_symlink_result.get("current_schema"),
+      "symlink unsupported" if not schema_symlink_supported else str(schema_symlink_result))
+check("schema_drift bỏ qua baseline symlink ra ngoài workspace",
+      (not schema_symlink_supported)
+      or (
+          "outside.py" not in str(schema_baseline_symlink_result.get("drift", {}))
+          and any("baseline symlink" in w for w in schema_baseline_symlink_result.get("warnings", []))
+      ),
+      "symlink unsupported" if not schema_symlink_supported else str(schema_baseline_symlink_result))
 
 # 24. doc_sync test
 import tools.wiki as wiki_mod
@@ -4500,12 +5174,98 @@ check("doc_sync chạy được không đụng README thật", "success" in r_do
 # 25. telemetry_debugger validation
 r_tel = asyncio.run(st.telemetry_debugger(log_content=""))
 check("telemetry_debugger chạy được với log rỗng", "fix_result" in r_tel, str(r_tel))
+telemetry_untrusted_log = f'File "{Path.cwd() / "config.py"}", line 1, in <module>\nRuntimeError: smoke'
+r_tel_untrusted = asyncio.run(st.telemetry_debugger(log_content=telemetry_untrusted_log))
+check("telemetry_debugger không auto-load file từ log nếu thiếu allowed_files",
+      r_tel_untrusted.get("files_analyzed") == []
+      and any("allowed_files" in w for w in r_tel_untrusted.get("warnings", [])),
+      str(r_tel_untrusted))
+r_tel_invalid = asyncio.run(st.telemetry_debugger(log_content=None))
+check("telemetry_debugger log_content invalid trả structured warning",
+      r_tel_invalid.get("files_analyzed") == []
+      and any("log_content" in w for w in r_tel_invalid.get("warnings", [])),
+      str(r_tel_invalid))
+analysis_secret_sample = (
+    "DATABASE_URL=postgres://app:realPassword@db/prod\n"
+    "jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.abcdef1234567890\n"
+    "token=github_pat_11AAAAAAA0BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n"
+    "password=\"correct horse battery staple\"\n"
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nPRIVATEKEYSECRET\n-----END OPENSSH PRIVATE KEY-----"
+)
+analysis_redacted = analysis_mod._redact_for_llm(analysis_secret_sample)
+check("telemetry/perf redaction che URL credential và JWT",
+      "realPassword" not in analysis_redacted
+      and "eyJhbGci" not in analysis_redacted
+      and "github_pat_" not in analysis_redacted
+      and "correct horse battery staple" not in analysis_redacted
+      and "PRIVATEKEYSECRET" not in analysis_redacted
+      and "REDACTED" in analysis_redacted,
+      analysis_redacted)
+import tools.quality as quality_mod
+quality_redacted = quality_mod._redact_for_llm(analysis_secret_sample)
+check("quality LLM redaction che URL credential và JWT",
+      "realPassword" not in quality_redacted
+      and "eyJhbGci" not in quality_redacted
+      and "github_pat_" not in quality_redacted
+      and "correct horse battery staple" not in quality_redacted
+      and "PRIVATEKEYSECRET" not in quality_redacted
+      and "REDACTED" in quality_redacted,
+      quality_redacted)
 
 # 26. run_in_sandbox test
 r_sb = st.run_in_sandbox("print('hello')", timeout=2.0)
 check("run_in_sandbox chạy thành công", r_sb["status"] == "success" and r_sb.get("returncode") == 0 and "hello" in r_sb["stdout"], str(r_sb))
 r_sb_timeout = st.run_in_sandbox("import time; time.sleep(10)", timeout=1.0)
 check("run_in_sandbox timeout", r_sb_timeout["status"] == "timeout" and r_sb_timeout.get("returncode") is not None, str(r_sb_timeout))
+r_sb_input = st.run_in_sandbox("input('value: ')\nprint('after')", timeout=1.0)
+check("run_in_sandbox không kế thừa stdin MCP",
+      r_sb_input["status"] == "success" and r_sb_input.get("returncode") != 0 and "EOFError" in r_sb_input.get("stderr", ""),
+      str(r_sb_input))
+r_sb_timeout_str = st.run_in_sandbox("print('hello')", timeout="2")
+check("run_in_sandbox nhận timeout dạng string số",
+      r_sb_timeout_str["status"] == "success" and "hello" in r_sb_timeout_str.get("stdout", ""),
+      str(r_sb_timeout_str))
+r_sb_syntax = st.run_in_sandbox("const x = 1;\nconsole.log(x)", timeout=2.0)
+check("run_in_sandbox báo rõ khi gửi nhầm JS/TS",
+      r_sb_syntax["status"] == "syntax_error" and "Python only" in r_sb_syntax.get("stderr", ""),
+      str(r_sb_syntax))
+check("run_in_sandbox timeout có diagnostics",
+      r_sb_timeout.get("killed") is True and r_sb_timeout.get("timeout_seconds") == 1.0 and "hint" in r_sb_timeout,
+      str(r_sb_timeout))
+sandbox_child_marker = SMOKE_DIR / "sandbox_child_survived.txt"
+if sandbox_child_marker.exists():
+    sandbox_child_marker.unlink()
+sandbox_child_code = (
+    "import subprocess, sys, time\n"
+    f"marker = {json.dumps(str(sandbox_child_marker))}\n"
+    "subprocess.Popen([sys.executable, '-c', \"import pathlib,time; time.sleep(2); pathlib.Path(%r).write_text('alive', encoding='utf-8')\" % marker])\n"
+    "time.sleep(10)\n"
+)
+r_sb_child_timeout = st.run_in_sandbox(sandbox_child_code, timeout=0.5)
+time.sleep(2.7)
+check("run_in_sandbox timeout kill cả child process tree",
+      r_sb_child_timeout["status"] == "timeout" and not sandbox_child_marker.exists(),
+      f"result={r_sb_child_timeout} marker_exists={sandbox_child_marker.exists()}")
+if sandbox_child_marker.exists():
+    sandbox_child_marker.unlink()
+old_allow_sandbox = os.environ.pop("HARNESS_ALLOW_RUN_IN_SANDBOX", None)
+try:
+    r_sb_mcp_disabled = asyncio.run(mcp_server.call_tool("run_in_sandbox", {"code": "print('blocked')", "timeout": 2}))
+    r_sb_mcp_disabled_json = json.loads(r_sb_mcp_disabled[0].text)
+    check("run_in_sandbox MCP mặc định disabled",
+          r_sb_mcp_disabled_json.get("disabled") is True and r_sb_mcp_disabled_json.get("status") == "disabled",
+          str(r_sb_mcp_disabled_json))
+    os.environ["HARNESS_ALLOW_RUN_IN_SANDBOX"] = "1"
+    r_sb_mcp_enabled = asyncio.run(mcp_server.call_tool("run_in_sandbox", {"code": "print('mcp-ok')", "timeout": "2"}))
+    r_sb_mcp_enabled_json = json.loads(r_sb_mcp_enabled[0].text)
+    check("run_in_sandbox MCP trusted debug opt-in chạy được",
+          r_sb_mcp_enabled_json.get("status") == "success" and "mcp-ok" in r_sb_mcp_enabled_json.get("stdout", ""),
+          str(r_sb_mcp_enabled_json))
+finally:
+    if old_allow_sandbox is None:
+        os.environ.pop("HARNESS_ALLOW_RUN_IN_SANDBOX", None)
+    else:
+        os.environ["HARNESS_ALLOW_RUN_IN_SANDBOX"] = old_allow_sandbox
 sandbox_root = Path(os.environ.get("WORKSPACE_ROOT") or os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd())
 check("run_in_sandbox dùng ignored parent dir",
       (sandbox_root / ".harness_sandbox").exists(),
@@ -5152,6 +5912,8 @@ append_lesson({
         runner_mod.load_relevant_lessons_context = original_runner_lessons
         runner_mod.agent_guidance_for_task = original_runner_guidance
     (lesson_ws / "sample.py").write_text("def sample():\n    return 'ask_codebase timeout model_chain'\n", encoding="utf-8")
+    old_mcp_perf_slow_ms = os.environ.get("HARNESS_MEMORY_SLOW_TOOL_MS")
+    os.environ["HARNESS_MEMORY_SLOW_TOOL_MS"] = "0"
     auto_lesson = asyncio.run(mcp_server.call_tool("auto_trigger", {
         "changed_files": ["README.md"],
         "task": "ask_codebase timeout model_chain docs",
@@ -5184,8 +5946,26 @@ append_lesson({
     )
     ledger_after_clean = asyncio.run(mcp_server.call_tool("run_ledger", {"limit": 10}))
     ledger_after_clean_json = json.loads(ledger_after_clean[0].text)
-    time.sleep(0.2)
-    mcp_auto_perf_context = load_relevant_lessons_context("auto_trigger performance")
+    async def _schedule_perf_boundary_memory():
+        mcp_server._schedule_mcp_memory_events(
+            "auto_trigger",
+            {"smoke": "performance-boundary"},
+            mcp_server._json_response({"status": "degraded", "warning": "timeout fallback", "model": "smoke-model"}),
+            time.perf_counter(),
+        )
+        await _drain_mcp_memory_tasks()
+    asyncio.run(_schedule_perf_boundary_memory())
+    mcp_auto_perf_context = ""
+    for _ in range(30):
+        asyncio.run(_drain_mcp_memory_tasks())
+        time.sleep(0.1)
+        mcp_auto_perf_context = load_relevant_lessons_context("auto_trigger performance")
+        if "auto_trigger performance" in mcp_auto_perf_context:
+            break
+    if old_mcp_perf_slow_ms is None:
+        os.environ.pop("HARNESS_MEMORY_SLOW_TOOL_MS", None)
+    else:
+        os.environ["HARNESS_MEMORY_SLOW_TOOL_MS"] = old_mcp_perf_slow_ms
     old_key_entry = {
         "source": "smoke",
         "title": "old lesson key outside tail window",
@@ -5504,6 +6284,132 @@ r_index_mcp = asyncio.run(mcp_server.call_tool("index_codebase", {"force": False
 check("index_codebase MCP dispatch chạy được", "status" in json.loads(r_index_mcp[0].text), r_index_mcp[0].text)
 r_search = asyncio.run(st.semantic_search(query="test", top_k=2))
 check("semantic_search chạy được", "results" in r_search and "warnings" in r_search, str(r_search))
+r_search_bad_topk = asyncio.run(st.semantic_search(query="test", top_k=None))
+check("semantic_search top_k invalid trả structured error",
+      r_search_bad_topk.get("error") == "top_k phải là số nguyên",
+      str(r_search_bad_topk))
+r_env_bad = asyncio.run(st.env_parity_checker(env_file=None))
+check("env_parity_checker env_file invalid trả structured error",
+      "env_file phải là string" in str(r_env_bad.get("error") or ""),
+      str(r_env_bad))
+env_parity_root = SMOKE_DIR / "env_parity_workspace"
+(env_parity_root / "nested").mkdir(parents=True, exist_ok=True)
+(env_parity_root / ".env.example").write_text("A=1\nB=2\n", encoding="utf-8")
+(env_parity_root / ".env").write_text("A=1\nC=3\n", encoding="utf-8")
+env_bom_root = SMOKE_DIR / "env_bom_workspace"
+env_bom_root.mkdir(parents=True, exist_ok=True)
+(env_bom_root / ".env.example").write_text("\ufeffAPI_KEY=abc\n", encoding="utf-8")
+(env_bom_root / ".env").write_text("API_KEY=abc\n", encoding="utf-8")
+outside_env = SMOKE_DIR / "outside.env"
+outside_env.write_text("OUTSIDE=1\n", encoding="utf-8")
+original_analysis_root = analysis_mod.WORKSPACE_ROOT
+try:
+    analysis_mod.WORKSPACE_ROOT = str(env_parity_root.resolve())
+    r_env_resolved = asyncio.run(analysis_mod.env_parity_checker(env_file="nested/../.env"))
+    r_env_outside = asyncio.run(analysis_mod.env_parity_checker(env_file="../outside.env"))
+    r_env_null = asyncio.run(analysis_mod.env_parity_checker(env_file="\x00"))
+    analysis_mod.WORKSPACE_ROOT = str(env_bom_root.resolve())
+    r_env_bom = asyncio.run(analysis_mod.env_parity_checker())
+finally:
+    analysis_mod.WORKSPACE_ROOT = original_analysis_root
+check("env_parity_checker dùng resolved path trong workspace",
+      r_env_resolved.get("env_file") == ".env"
+      and r_env_resolved.get("missing_in_env") == ["B"]
+      and r_env_resolved.get("extra_in_env") == ["C"],
+      str(r_env_resolved))
+check("env_parity_checker chặn path ngoài workspace sau resolve",
+      "ngoài WORKSPACE_ROOT" in str(r_env_outside.get("error") or ""),
+      str(r_env_outside))
+check("env_parity_checker path dị dạng trả structured error",
+      "path không hợp lệ" in str(r_env_null.get("error") or ""),
+      str(r_env_null))
+check("env_parity_checker đọc UTF-8 BOM đúng key",
+      r_env_bom.get("ok") is True
+      and r_env_bom.get("missing_in_env") == []
+      and r_env_bom.get("extra_in_env") == [],
+      str(r_env_bom))
+scan_cap_root = Path(os.environ.get("TEMP", ".")) / f"harness_scan_cap_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+scan_cap_root.mkdir(parents=True, exist_ok=True)
+original_analysis_root = analysis_mod.WORKSPACE_ROOT
+try:
+    for idx in range(analysis_mod._MAX_SCAN_FILES + 5):
+        (scan_cap_root / f"f_{idx:04d}.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    analysis_mod.WORKSPACE_ROOT = str(scan_cap_root.resolve())
+    r_scan_cap = asyncio.run(analysis_mod.complexity_analyzer(threshold=1))
+finally:
+    analysis_mod.WORKSPACE_ROOT = original_analysis_root
+    shutil.rmtree(scan_cap_root, ignore_errors=True)
+check("scan helper dừng sớm theo MAX_SCAN_FILES",
+      r_scan_cap.get("files_scanned") == analysis_mod._MAX_SCAN_FILES
+      and any(str(analysis_mod._MAX_SCAN_FILES) in w for w in r_scan_cap.get("warnings", [])),
+      str(r_scan_cap))
+symlink_root = Path(os.environ.get("TEMP", ".")) / f"harness_symlink_scan_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+symlink_root.mkdir(parents=True, exist_ok=True)
+outside_secret_file = Path(os.environ.get("TEMP", ".")) / f"harness_outside_secret_{os.getpid()}_{uuid.uuid4().hex[:8]}.txt"
+outside_secret_file.write_text("API_KEY=sk-outside-secret-value-1234567890\n", encoding="utf-8")
+symlink_supported = True
+symlink_candidates: list[Path] = []
+symlink_env_candidates_default: list[Path] = []
+symlink_env_candidates_explicit: list[Path] = []
+try:
+    os.symlink(outside_secret_file, symlink_root / "leak.txt")
+    (symlink_root / ".env.local").write_text("SECRET_KEY=inside-env-secret\n", encoding="utf-8")
+    (symlink_root / "subdir").mkdir()
+    (symlink_root / "subdir" / ".env.prod").write_text("SECRET_KEY=inside-env-prod-secret\n", encoding="utf-8")
+    os.symlink(symlink_root / ".env.local", symlink_root / "leak-env.txt")
+    os.symlink(symlink_root / "subdir" / ".env.prod", symlink_root / "subdir" / "public.txt")
+    original_analysis_root = analysis_mod.WORKSPACE_ROOT
+    try:
+        analysis_mod.WORKSPACE_ROOT = str(symlink_root.resolve())
+        symlink_candidates = analysis_mod._iter_candidate_files(None, exts={".txt"}, skip_env=False)
+        symlink_env_candidates_default = analysis_mod._iter_candidate_files(None, exts={".txt"}, skip_env=True)
+        symlink_env_candidates_explicit = analysis_mod._iter_candidate_files(["subdir"], exts={".txt"}, skip_env=True)
+    finally:
+        analysis_mod.WORKSPACE_ROOT = original_analysis_root
+except (OSError, NotImplementedError):
+    symlink_supported = False
+finally:
+    shutil.rmtree(symlink_root, ignore_errors=True)
+    with contextlib.suppress(OSError):
+        outside_secret_file.unlink()
+check("scan helper không follow symlink ra ngoài workspace",
+      (not symlink_supported) or outside_secret_file.resolve() not in symlink_candidates,
+      "symlink unsupported" if not symlink_supported else str(symlink_candidates))
+check("scan helper skip env target qua symlink",
+      (not symlink_supported)
+      or (
+          (symlink_root / ".env.local").resolve() not in symlink_env_candidates_default
+          and (symlink_root / "subdir" / ".env.prod").resolve() not in symlink_env_candidates_default
+          and (symlink_root / "subdir" / ".env.prod").resolve() not in symlink_env_candidates_explicit
+      ),
+      "symlink unsupported" if not symlink_supported else str({
+          "default": symlink_env_candidates_default,
+          "explicit": symlink_env_candidates_explicit,
+      }))
+walk_error_root = Path(os.environ.get("TEMP", ".")) / f"harness_walk_error_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+walk_error_root.mkdir(parents=True, exist_ok=True)
+(walk_error_root / "ok.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+original_analysis_root = analysis_mod.WORKSPACE_ROOT
+original_os_walk = analysis_mod.os.walk
+try:
+    def fake_walk(top, topdown=True, onerror=None, followlinks=False):
+        if Path(top).resolve() == walk_error_root.resolve():
+            yield str(walk_error_root), [], ["ok.py"]
+            if onerror:
+                onerror(PermissionError("locked smoke dir"))
+            return
+        yield from original_os_walk(top, topdown=topdown, onerror=onerror, followlinks=followlinks)
+
+    analysis_mod.WORKSPACE_ROOT = str(walk_error_root.resolve())
+    analysis_mod.os.walk = fake_walk
+    walk_error_candidates = analysis_mod._iter_candidate_files(None, exts={".py"}, skip_env=True)
+finally:
+    analysis_mod.os.walk = original_os_walk
+    analysis_mod.WORKSPACE_ROOT = original_analysis_root
+    shutil.rmtree(walk_error_root, ignore_errors=True)
+check("scan helper bỏ qua os.walk onerror nhưng vẫn trả file đọc được",
+      any(p.name == "ok.py" for p in walk_error_candidates),
+      str(walk_error_candidates))
 r_graph_min = asyncio.run(st.graph_minimal_context(task="review smoke"))
 check("graph_minimal_context chạy được", "status" in r_graph_min and "next_tool_suggestions" in r_graph_min, str(r_graph_min))
 r_graph_health = asyncio.run(st.graph_health(limit=3))
@@ -5618,7 +6524,33 @@ check("license_scanner chạy thành công", "licenses" in r_lic or "warnings" i
 
 # 40. profiler test
 r_prof = st.profiler(code="sum(range(100))", iterations=1)
-check("profiler chạy thành công", "execution_time_ms" in r_prof or "stats" in r_prof or "warnings" in r_prof, str(r_prof))
+check("profiler fail-closed không exec code tùy ý",
+      "disabled" in str(r_prof.get("error") or "").lower()
+      and "warnings" in r_prof,
+      str(r_prof))
+https_pin_url, https_pin_headers, https_pin_error = analysis_mod._pinned_http_url(
+    "https://example.com/path?q=1",
+    "example.com",
+    [(2, 1, 6, "", ("93.184.216.34", 443))],
+)
+check("load_tester không monkey-patch DNS cho HTTPS hostname",
+      https_pin_url is None
+      and https_pin_headers == {}
+      and "HTTPS hostname" in str(https_pin_error),
+      str({"url": https_pin_url, "headers": https_pin_headers, "error": https_pin_error}))
+http_pin_url, http_pin_headers, http_pin_error = analysis_mod._pinned_http_url(
+    "http://example.com:8080/path?q=1",
+    "example.com",
+    [(2, 1, 6, "", ("93.184.216.34", 8080))],
+)
+check("load_tester pin HTTP hostname sang IP và giữ Host header",
+      http_pin_error is None
+      and http_pin_url == "http://93.184.216.34:8080/path?q=1"
+      and http_pin_headers.get("Host") == "example.com:8080",
+      str({"url": http_pin_url, "headers": http_pin_headers, "error": http_pin_error}))
+check("load_tester không còn helper monkey-patch getaddrinfo",
+      not hasattr(analysis_mod, "_pinned_getaddrinfo"),
+      "unexpected _pinned_getaddrinfo helper still exists")
 
 # 41. polyglot_reviewer test
 r_poly = asyncio.run(st.polyglot_reviewer(files=[SMOKE_FILE_REL]))

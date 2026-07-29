@@ -25,7 +25,7 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
             "mcp_inventory", "context_budget", "agent_adapters",
             "install_manifest", "list_agents", "router_quota_status",
             "tool_lifecycle", "session_heartbeat", "coordination_status",
-            "active_sessions", "coordination_policy",
+            "active_sessions", "coordination_policy", "mcp_process_janitor",
         ],
     },
     "cross_session_coordination": {
@@ -35,7 +35,7 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
             "session_heartbeat", "coordination_status", "active_sessions",
             "claim_files", "release_files", "conflict_check",
             "takeover_stale_claim", "coordination_policy",
-            "coordination_events", "coordination_advisor",
+            "coordination_events", "coordination_advisor", "mcp_process_janitor",
         ],
     },
     "orchestration_loop": {
@@ -315,19 +315,26 @@ def preflight_trigger(
     add("integration_router", "Classify Hallmark/UI Skills/Spec Kit bridges before planning.", args={"task": task or "", "changed_files": files})
 
     workflow_names = {str(route.get("name")) for route in workflow.get("routes", []) if isinstance(route, dict)}
-    if _has_any(text, FEATURE_WORDS) or "ba_discovery" in workflow_names:
+    ba_required = "ba_discovery" in workflow_names
+    planning_required = ba_required or "spec_first" in workflow_names
+    audit_intent = _has_any(text, AUDIT_CHECK_WORDS)
+    security_audit = audit_intent and _has_any(text, SECURITY_CHECK_WORDS)
+    git_audit = audit_intent and _has_any(text, GIT_CHECK_WORDS)
+    harness_audit = audit_intent and _has_any(text, HARNESS_OPS_CHECK_WORDS)
+
+    if ba_required:
         add("ba_discovery", "Create a concrete BA brief and ask blocking domain/company/user questions before research/spec/code.", args={"task": task or "", "changed_files": files}, required=True)
     if "market_research_advisor" in workflow_names:
         add("market_research_advisor", "Prepare market research only after BA context is specific enough; otherwise ask clarification first.", args={"task": task or "", "changed_files": files}, required=True)
 
-    broad_or_multifile = len(files) > 1 or _has_any(text, FEATURE_WORDS | REFACTOR_WORDS)
+    broad_or_multifile = len(files) > 1 or planning_required or _has_any(text, REFACTOR_WORDS)
     if broad_or_multifile:
         add("graph_minimal_context", "Get cheap graph context before expensive codebase Q&A.", args={"changed_files": files}, required=False)
         add("ask_codebase", "Understand cross-file flow before reading/editing many files.", args={"question": task or "Summarize relevant code flow before implementation", "files": files}, required=True, llm=True)
     elif files:
         add("semantic_search", "Single/small-file task: local symbol search is enough before reading exact lines.", args={"query": task or files[0]})
 
-    if _has_any(text, FEATURE_WORDS) or "ba_discovery" in workflow_names:
+    if planning_required:
         add("workflow_router", "BA discovery must happen before spec/tickets/code; use returned workflow route as a checklist fallback.", args={"task": task or "", "changed_files": files}, required=True)
         add("speckit_bridge", "Read spec state/snapshot before implementing feature workflow.", args={"action": "snapshot", "task": task or ""}, required=False)
 
@@ -335,7 +342,8 @@ def preflight_trigger(
         add("ui_skill_router", "Pick compact UI/UX checklists before UI implementation.", args={"task": task or "", "changed_files": files}, required=True)
         add("hallmark_bridge", "Run UI preflight before touching layout/components.", args={"action": "preflight", "task": task or "", "files": files}, required=True)
 
-    if _has_any(text, ARCH_WORDS):
+    static_audit_package = audit_intent and (security_audit or git_audit or harness_audit)
+    if _has_any(text, ARCH_WORDS) and not static_audit_package:
         add("consult", "Resolve architecture/security/API/schema/concurrency decision before coding.", args={"question": task or "Review implementation approach before coding", "files": files}, required=True, llm=True)
 
     if _has_any(text, {"module", "component", "function", "reuse", "refactor lớn", "independent"}):
@@ -345,10 +353,6 @@ def preflight_trigger(
         add("bug_repro_guard", "Require red-capable repro before hypothesis-first fixing.", args={"task": task or "", "changed_files": files, "diff": diff or ""}, required=True)
         add("telemetry_debugger", "Use only when log/stack trace exists and bug localization is needed.", args={"log_content": task or ""}, required=False)
 
-    audit_intent = _has_any(text, AUDIT_CHECK_WORDS)
-    security_audit = audit_intent and _has_any(text, SECURITY_CHECK_WORDS)
-    git_audit = audit_intent and _has_any(text, GIT_CHECK_WORDS)
-    harness_audit = audit_intent and _has_any(text, HARNESS_OPS_CHECK_WORDS)
     if security_audit:
         add("secret_scanner", "Explicit security audit/status prompt; scan secrets before answering.", args={"paths": files}, required=True)
         add("env_parity_checker", "Explicit security audit/status prompt; compare .env.example and local env shape before answering.", required=True)

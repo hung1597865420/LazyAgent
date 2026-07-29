@@ -22,6 +22,26 @@ from .core import _run_cmd_safe, _llm_analyze, MAX_TOTAL_BYTES
 _log = logging.getLogger("harness.quality")
 
 _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".harness_worktree", ".harness_cache", ".venv", "venv"}
+_LLM_REDACTIONS = (
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|SECRET KEY)-----[\s\S]*?-----END [A-Z0-9 ]*(?:PRIVATE KEY|SECRET KEY)-----"), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"(?i)(Authorization\s*[:=]\s*(?:Bearer|Basic)\s+)[A-Za-z0-9_\-.=:+/]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@]+(@)"), r"\1[REDACTED]\2"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"), "[REDACTED_JWT]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_ACCESS_KEY]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"\bsk_live_[A-Za-z0-9]{16,}\b"), "sk_live_[REDACTED]"),
+    (re.compile(r"\bsk-[A-Za-z0-9_\-]{12,}\b"), "sk-[REDACTED]"),
+    (re.compile(r"(?i)(\b(?:password|passwd|pwd|api[_-]?key|secret[_-]?key|token|auth[_-]?token)\b\s*[:=]\s*)(['\"])[^'\"\r\n]{1,1000}\2"), r"\1\2[REDACTED]\2"),
+    (re.compile(r"(?i)(\b(?:password|passwd|pwd|api[_-]?key|secret[_-]?key|token|auth[_-]?token)\b\s*[:=]\s*['\"]?)[^'\"\s#]+"), r"\1[REDACTED]"),
+)
+
+
+def _redact_for_llm(text: str) -> str:
+    redacted = str(text or "")
+    for pattern, repl in _LLM_REDACTIONS:
+        redacted = pattern.sub(repl, redacted)
+    return redacted
 
 
 def _parse_json_result(text: str, fallback: dict) -> dict:
@@ -647,7 +667,8 @@ async def ci_pipeline_validator(paths: Optional[list[str]] = None) -> dict:
                 if f.endswith((".yml", ".yaml")):
                     full = os.path.join(root, f)
                     rel = os.path.relpath(full, WORKSPACE_ROOT)
-                    if ".github/workflows" in rel or ".gitlab-ci" in rel or "ci" in rel.lower():
+                    rel_norm = rel.replace(os.sep, "/").replace("\\", "/")
+                    if ".github/workflows" in rel_norm or ".gitlab-ci" in rel_norm or "ci" in rel_norm.lower():
                         targets.append(full)
 
     if not targets:
@@ -911,18 +932,23 @@ async def performance_regression_detector(
         return {"regressions": [], "warnings": ["Không tìm thấy function nào thay đổi trong diff."], "summary": "No changed functions."}
 
     # Collect current performance by running profiler on test that exercises these functions
+    safe_diff = _redact_for_llm(diff)
     py_files = _collect_files([".py"])
     test_snippets = []
     for f in py_files:
+        if os.path.basename(f).startswith(".env"):
+            continue
         content = _read_file_safe(f, 20_000)
+        content = _redact_for_llm(content)
         for fn in changed_funcs:
             if fn in content:
                 rel = os.path.relpath(f, WORKSPACE_ROOT)
                 test_snippets.append(f"=== {rel} uses {fn} ===\n{content[:5000]}")
                 break
 
-    ctx = f"Git diff HEAD vs main:\n{diff[:50_000]}\n\n"
+    ctx = f"Git diff HEAD vs main:\n{safe_diff[:50_000]}\n\n"
     ctx += "Files using changed functions:\n" + "\n".join(test_snippets[:5])[:100_000]
+    ctx = _redact_for_llm(ctx)
 
     prompt = f"""Bạn là performance engineer. Phân tích git diff và các file liên quan:
 

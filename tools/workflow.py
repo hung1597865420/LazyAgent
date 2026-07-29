@@ -24,6 +24,7 @@ FEATURE_WORDS = {
 CREATE_WORDS = {
     "build", "implement", "create", "develop", "scaffold", "new", "add",
     "want", "need", "múc", "làm", "xây", "xây dựng", "thêm", "dev", "phát triển", "tạo",
+    "mới", "thiết kế", "thiet ke",
     "muốn", "cần",
 }
 BA_WORDS = {
@@ -50,7 +51,10 @@ RESEARCH_WORDS = {
     "người ta làm", "thị trường", "đối thủ", "tham khảo", "soi", "học cách",
 }
 UI_ITERATION_WORDS = {"redesign", "fix", "update", "polish", "cleanup", "layout", "ui", "ux", "visual", "responsive", "sửa", "cập nhật"}
-NEW_FEATURE_WORDS = {"new", "build", "implement", "create", "develop", "scaffold", "project", "new app", "new module", "new api", "múc", "xây", "xây dựng"}
+NEW_FEATURE_WORDS = {
+    "new", "build", "implement", "create", "develop", "scaffold", "project", "new app", "new module", "new api",
+    "múc", "xây", "xây dựng", "mới", "thiết kế", "thiet ke",
+}
 BA_DONE_WORDS = {"ba discovery is complete", "requirements finalized", "prd approved", "requirements approved", "move to design", "move to build", "ba xong", "đã chốt requirement"}
 EXISTING_RESEARCH_WORDS = {"already-approved", "already approved", "existing research", "approved market research", "from the doc", "based on research", "research đã có", "đã research"}
 UI_EXTS = {".html", ".css", ".scss", ".sass", ".less", ".jsx", ".tsx", ".vue", ".svelte", ".astro"}
@@ -168,18 +172,52 @@ def ba_discovery(
             "Define source of truth and sync conflict rules if catalog data comes from another system.",
         ])
 
-    acceptance = [
-        "Given a permitted user, when they create or edit a catalog item, then required fields and duplicate rules are enforced.",
-        "Given a large catalog, when a user searches/filters/sorts, then results remain understandable and performant.",
-        "Given a user without permission, when they access restricted catalog actions, then actions are hidden or blocked with clear feedback.",
-        "Given import/export is in scope, when CSV/Excel contains invalid rows, then the system reports row-level errors without corrupting valid data.",
-    ]
+    if catalog_signal:
+        acceptance = [
+            "Given a permitted user, when they create or edit a catalog item, then required fields and duplicate rules are enforced.",
+            "Given a large catalog, when a user searches/filters/sorts, then results remain understandable and performant.",
+            "Given a user without permission, when they access restricted catalog actions, then actions are hidden or blocked with clear feedback.",
+            "Given import/export is in scope, when CSV/Excel contains invalid rows, then the system reports row-level errors without corrupting valid data.",
+        ]
+        out_of_scope = [
+            "multi-tenant billing/charging impact",
+            "external marketplace/public catalog",
+            "offline/mobile scanner workflows",
+            "ERP/HRM/IoT two-way sync",
+        ]
+        risks = [
+            "Wrong EMS interpretation leads to wrong data model and irrelevant market research.",
+            "Catalogs often fail from unclear source-of-truth, duplicate handling, permissions, and import/export error states.",
+            "UI can look complete while missing operational states: inactive items, audit trail, bulk edits, and failed sync rows.",
+        ]
+    else:
+        acceptance = [
+            "Given the primary user role, when they start the main flow, then the first useful action and success state are obvious.",
+            "Given loading, empty, error, permission-denied, and partial-data states, when they occur, then the UI/API handles them without dead ends.",
+            "Given role or permission differences, when a user accesses restricted actions, then those actions are hidden or blocked with clear feedback.",
+            "Given the agreed success metric, when the feature is used, then the implementation exposes enough behavior or telemetry to verify it.",
+        ]
+        out_of_scope = [
+            "billing/pricing impact",
+            "mobile/offline behavior",
+            "third-party integrations",
+            "admin/reporting features not named in the prompt",
+        ]
+        risks = [
+            "Ambiguous business context can produce a visually complete feature that solves the wrong user job.",
+            "Missing state coverage can make the implementation fail in empty, error, permission, or partial-data cases.",
+            "Unclear success metrics can make research and acceptance criteria too generic to guide implementation.",
+        ]
 
     research_handoff = {
         "tool": "market_research_advisor",
         "should_run_now": not must_clarify,
         "blocked_until_questions_answered": must_clarify,
-        "reason": "Research needs industry/company/user context; otherwise the agent may benchmark the wrong domain or catalog market.",
+        "reason": (
+            "Research needs industry/company/user context; otherwise the agent may benchmark the wrong domain or catalog market."
+            if catalog_signal
+            else "Research needs industry/company/user context; otherwise the agent may benchmark the wrong product category or UX pattern."
+        ),
         "args": {
             "task": task or "",
             "company_type": company_type or "",
@@ -203,17 +241,8 @@ def ba_discovery(
             "core_objects": _catalog_objects(text),
             "must_have_requirements": requirements,
             "acceptance_criteria": acceptance,
-            "out_of_scope_to_confirm": [
-                "multi-tenant billing/charging impact",
-                "external marketplace/public catalog",
-                "offline/mobile scanner workflows",
-                "ERP/HRM/IoT two-way sync",
-            ],
-            "risks": [
-                "Wrong EMS interpretation leads to wrong data model and irrelevant market research.",
-                "Catalogs often fail from unclear source-of-truth, duplicate handling, permissions, and import/export error states.",
-                "UI can look complete while missing operational states: inactive items, audit trail, bulk edits, and failed sync rows.",
-            ],
+            "out_of_scope_to_confirm": out_of_scope,
+            "risks": risks,
         },
         "research_handoff": research_handoff,
         "handoff_to_agent": [

@@ -17,12 +17,13 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from runtime_flags import bool_flag, load_feature_flags
+from runtime_flags import bool_flag, global_control_dir, load_feature_flags
 from .core import _get_active_workspace
 
 SESSION_TTL_SECONDS = 180.0
 LEASE_TTL_SECONDS = 900.0
 MAX_EVENT_ROWS = 1000
+DEFAULT_BUSY_TIMEOUT_MS = 1500
 
 
 def _now() -> float:
@@ -56,7 +57,7 @@ def _default_session_id(agent_kind: str | None = None) -> str:
 
 
 def _coordination_enabled(root: Path) -> bool:
-    return bool_flag("HARNESS_COORDINATION_ENABLED", True, root=root)
+    return bool_flag("HARNESS_COORDINATION_ENABLED", False, root=root)
 
 
 def _profile_snapshot(root: Path) -> dict[str, Any]:
@@ -96,7 +97,11 @@ def _coord_dir(root: Path) -> Path:
     if mode in {"repo", "repo-local", "local"}:
         path = root / ".harness"
     else:
-        path = Path(os.getenv("USERPROFILE") or str(Path.home())) / ".agent-harness"
+        base = global_control_dir()
+        if base is None:
+            fallback_home = os.getenv("USERPROFILE") or os.getenv("HOME")
+            base = (Path(fallback_home).expanduser() / ".agent-harness") if fallback_home else (root / ".harness")
+        path = base
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -105,14 +110,37 @@ def coordination_db_path(root: str | Path | None = None) -> Path:
     explicit = os.getenv("HARNESS_COORDINATION_DB", "").strip()
     if explicit:
         return Path(explicit).expanduser().resolve()
-    return _coord_dir(_workspace_root(root)) / "coordination.db"
+    root_path = _workspace_root(root)
+    mode = os.getenv("HARNESS_COORDINATION_DB_MODE", "").strip().lower()
+    if mode in {"repo", "repo-local", "local", "global", "shared", "legacy"}:
+        return _coord_dir(root_path) / "coordination.db"
+    coord_dir = _coord_dir(root_path) / "coordination"
+    coord_dir.mkdir(parents=True, exist_ok=True)
+    return coord_dir / f"{_workspace_id(root_path)}.db"
+
+
+def _busy_timeout_ms() -> int:
+    raw = os.getenv("HARNESS_COORDINATION_BUSY_TIMEOUT_MS", "").strip()
+    if not raw:
+        return DEFAULT_BUSY_TIMEOUT_MS
+    try:
+        value = int(float(raw))
+    except (TypeError, ValueError):
+        return DEFAULT_BUSY_TIMEOUT_MS
+    return max(100, min(value, 10000))
 
 
 def _connect(root: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(coordination_db_path(root)), timeout=10.0)
+    busy_ms = _busy_timeout_ms()
+    conn = sqlite3.connect(str(coordination_db_path(root)), timeout=busy_ms / 1000.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute(f"PRAGMA busy_timeout={busy_ms}")
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.OperationalError as exc:
+        if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+            conn.close()
+            raise
     conn.execute("PRAGMA foreign_keys=ON")
     _ensure_schema(conn)
     return conn
@@ -124,7 +152,7 @@ def _coordination_degraded(root: Path, workspace_id: str, exc: Exception, *, ses
         "workspace_id": workspace_id,
         "db": str(coordination_db_path(root)),
         "error": f"{type(exc).__name__}: {exc}",
-        "hint": "Coordination DB is busy, usually because another MCP server/watch process is holding SQLite. Retry after the active tool finishes or restart stale agent sessions.",
+        "hint": "Coordination DB is busy; tools fail open instead of hanging. Stale MCP cleanup is automatic, and read-only status falls back when possible.",
     }
     if sessions:
         payload.update({"stale_cleaned": 0, "sessions": []})
@@ -552,6 +580,47 @@ def active_sessions(root: str | Path | None = None) -> dict[str, Any]:
     return {"status": "completed", "workspace_id": workspace_id, "stale_cleaned": stale, "sessions": rows}
 
 
+def _readonly_connection(root: Path) -> sqlite3.Connection:
+    db_path = coordination_db_path(root)
+    conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=0.5)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA query_only=ON")
+    conn.execute("PRAGMA busy_timeout=500")
+    return conn
+
+
+def _coordination_status_readonly(root: Path, workspace_id: str, now: float, limit: int, cause: Exception) -> dict[str, Any]:
+    try:
+        with _readonly_connection(root) as conn:
+            bounded_limit = max(1, min(int(limit or 50), 200))
+            sessions = [dict(row) for row in conn.execute("SELECT session_id, agent_kind, profile, task_summary, status, heartbeat_at, worktree_root FROM sessions WHERE workspace_id=? ORDER BY heartbeat_at DESC LIMIT ?", (workspace_id, bounded_limit))]
+            leases = [dict(row) for row in conn.execute("SELECT path, session_id, agent_kind, task_summary, risk, base_diff_hash, claimed_at, expires_at FROM file_leases WHERE workspace_id=? AND expires_at>? ORDER BY updated_at DESC LIMIT ?", (workspace_id, now, bounded_limit))]
+            symbol_leases = [dict(row) for row in conn.execute("SELECT path, symbol, session_id, agent_kind, expires_at FROM symbol_leases WHERE workspace_id=? AND expires_at>? ORDER BY updated_at DESC LIMIT ?", (workspace_id, now, bounded_limit))]
+            conflicts = [dict(row) for row in conn.execute("SELECT event_id, path, severity, status, sessions_json, reason, created_at FROM conflict_events WHERE workspace_id=? ORDER BY created_at DESC LIMIT ?", (workspace_id, bounded_limit))]
+            events = [dict(row) for row in conn.execute("SELECT event_type, session_id, path, created_at FROM coordination_events WHERE workspace_id=? ORDER BY created_at DESC LIMIT ?", (workspace_id, bounded_limit))]
+    except sqlite3.Error:
+        return _coordination_degraded(root, workspace_id, cause)
+    for row in sessions:
+        row["age_seconds"] = round(now - float(row.get("heartbeat_at") or 0), 2)
+    for row in leases:
+        row["ttl_seconds"] = round(float(row.get("expires_at") or 0) - now, 2)
+    for row in symbol_leases:
+        row["ttl_seconds"] = round(float(row.get("expires_at") or 0) - now, 2)
+    return {
+        "status": "degraded_readonly",
+        "workspace_id": workspace_id,
+        "db": str(coordination_db_path(root)),
+        "error": f"{type(cause).__name__}: {cause}",
+        "hint": "Coordination cleanup/write lock was busy, so this status used a read-only snapshot instead of hanging.",
+        "stale_cleaned": 0,
+        "sessions": sessions,
+        "leases": leases,
+        "symbol_leases": symbol_leases,
+        "conflicts": conflicts,
+        "events": events,
+    }
+
+
 def claim_files(
     files: list[str] | tuple[str, ...] | set[str] | str | None,
     session_id: str | None = None,
@@ -698,52 +767,62 @@ def conflict_check(
     require_lease: bool | None = None,
     root: str | Path | None = None,
 ) -> dict[str, Any]:
-    hb = session_heartbeat(session_id=session_id, task=task, root=root)
+    root_path = _workspace_root(root)
+    workspace_id = _workspace_id(root_path)
+    try:
+        hb = session_heartbeat(session_id=session_id, task=task, root=root_path)
+    except sqlite3.OperationalError as exc:
+        degraded = _coordination_degraded(root_path, workspace_id, exc)
+        degraded.update({"stage": stage, "files": _norm_files(files, root_path), "conflicts": [], "warnings": ["coordination busy; conflict_check failed open"]})
+        return degraded
     if hb.get("status") == "skipped":
         return {"status": "skipped", "reason": hb.get("reason"), "session_id": hb.get("session_id"), "stage": stage, "files": [], "conflicts": [], "warnings": []}
     sid = hb["session_id"]
-    root_path = _workspace_root(root)
-    workspace_id = _workspace_id(root_path)
     rels = _norm_files(files, root_path)
     now = _now()
     conflicts: list[dict[str, Any]] = []
     warnings: list[str] = []
     warn_missing_lease = _should_warn_missing_lease(stage, require_lease)
-    with _connect(root_path) as conn:
-        _cleanup_stale(conn, workspace_id, now)
-        if not rels:
-            rels = [str(row["path"]) for row in conn.execute("SELECT DISTINCT path FROM file_leases WHERE workspace_id=? AND session_id=?", (workspace_id, sid))]
-        for rel in rels:
-            snap = _snapshot(root_path, rel)
-            own = conn.execute(
-                "SELECT * FROM file_leases WHERE workspace_id=? AND path=? AND session_id=?",
-                (workspace_id, rel, sid),
-            ).fetchone()
-            other_rows = [
-                row for row in conn.execute(
-                    "SELECT * FROM file_leases WHERE workspace_id=? AND path=? AND session_id<>? AND expires_at>?",
-                    (workspace_id, rel, sid, now),
-                )
-            ]
-            for row in other_rows:
-                severity = _severity_for(rel, _symbols(json.loads(own["symbols_json"] or "[]")) if own else set(), _symbols(json.loads(row["symbols_json"] or "[]")))
-                item = {
-                    "path": rel,
-                    "severity": severity,
-                    "owner": row["session_id"],
-                    "owner_agent": row["agent_kind"],
-                    "owner_task": row["task_summary"],
-                    "reason": "active lease by another session",
-                }
-                conflicts.append(item)
-                if severity in {"hard", "exclusive"}:
-                    _record_conflict(conn, workspace_id, rel, severity, [sid, str(row["session_id"])], "conflict_check active lease")
-            if own and own["base_hash"] and snap["sha256"] and own["base_hash"] != snap["sha256"]:
-                warnings.append(f"{rel}: changed since claim snapshot")
-            if warn_missing_lease and not own and rel:
-                warnings.append(f"{rel}: no lease held by current session; final/commit gate should verify carefully")
-            _record_event(conn, workspace_id, "conflict_check", session_id=sid, path=rel, payload={"stage": stage, "conflicts": len(conflicts)})
-        conn.commit()
+    try:
+        with _connect(root_path) as conn:
+            _cleanup_stale(conn, workspace_id, now)
+            if not rels:
+                rels = [str(row["path"]) for row in conn.execute("SELECT DISTINCT path FROM file_leases WHERE workspace_id=? AND session_id=?", (workspace_id, sid))]
+            for rel in rels:
+                snap = _snapshot(root_path, rel)
+                own = conn.execute(
+                    "SELECT * FROM file_leases WHERE workspace_id=? AND path=? AND session_id=?",
+                    (workspace_id, rel, sid),
+                ).fetchone()
+                other_rows = [
+                    row for row in conn.execute(
+                        "SELECT * FROM file_leases WHERE workspace_id=? AND path=? AND session_id<>? AND expires_at>?",
+                        (workspace_id, rel, sid, now),
+                    )
+                ]
+                for row in other_rows:
+                    severity = _severity_for(rel, _symbols(json.loads(own["symbols_json"] or "[]")) if own else set(), _symbols(json.loads(row["symbols_json"] or "[]")))
+                    item = {
+                        "path": rel,
+                        "severity": severity,
+                        "owner": row["session_id"],
+                        "owner_agent": row["agent_kind"],
+                        "owner_task": row["task_summary"],
+                        "reason": "active lease by another session",
+                    }
+                    conflicts.append(item)
+                    if severity in {"hard", "exclusive"}:
+                        _record_conflict(conn, workspace_id, rel, severity, [sid, str(row["session_id"])], "conflict_check active lease")
+                if own and own["base_hash"] and snap["sha256"] and own["base_hash"] != snap["sha256"]:
+                    warnings.append(f"{rel}: changed since claim snapshot")
+                if warn_missing_lease and not own and rel:
+                    warnings.append(f"{rel}: no lease held by current session; final/commit gate should verify carefully")
+                _record_event(conn, workspace_id, "conflict_check", session_id=sid, path=rel, payload={"stage": stage, "conflicts": len(conflicts)})
+            conn.commit()
+    except sqlite3.OperationalError as exc:
+        degraded = _coordination_degraded(root_path, workspace_id, exc)
+        degraded.update({"session_id": sid, "stage": stage, "files": rels, "conflicts": [], "warnings": ["coordination busy; conflict_check failed open"]})
+        return degraded
     hard = [c for c in conflicts if c.get("severity") in {"hard", "exclusive"}]
     status = "blocked_conflict" if hard else ("warning" if conflicts or warnings else "completed")
     return {"status": status, "session_id": sid, "stage": stage, "files": rels, "conflicts": conflicts, "warnings": warnings}
@@ -820,7 +899,7 @@ def coordination_status(root: str | Path | None = None, limit: int = 50) -> dict
             events = [dict(row) for row in conn.execute("SELECT event_type, session_id, path, created_at FROM coordination_events WHERE workspace_id=? ORDER BY created_at DESC LIMIT ?", (workspace_id, max(1, min(int(limit or 50), 200))))]
             conn.commit()
     except sqlite3.OperationalError as exc:
-        return _coordination_degraded(root_path, workspace_id, exc)
+        return _coordination_status_readonly(root_path, workspace_id, now, limit, exc)
     for row in sessions:
         row["age_seconds"] = round(now - float(row.get("heartbeat_at") or 0), 2)
     for row in leases:

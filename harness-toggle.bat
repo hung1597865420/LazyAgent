@@ -74,7 +74,7 @@ function Ensure-Defaults($J) {
     Ensure-Prop $watch 'debounce' 2 | Out-Null
     Ensure-Prop $J 'static_llm' $false | Out-Null
     $manual = Ensure-Prop $J 'manual_features' (New-Obj)
-    foreach ($manualName in @('hooks','lessons','llmwiki','code_index','finops','coordination','dashboard')) {
+    foreach ($manualName in @('hooks','lessons','llmwiki','code_index','finops','coordination','mcp_janitor','dashboard')) {
         $item = Ensure-Prop $manual $manualName (New-Obj)
         Ensure-Prop $item 'enabled' ($manualName -ne 'dashboard') | Out-Null
         Ensure-Prop $item 'status' 'manual' | Out-Null
@@ -92,6 +92,8 @@ function Ensure-Defaults($J) {
     $manual.finops.note = 'Disables new FinOps DB writes when finops.enabled=false.'
     $manual.coordination.status = 'static'
     $manual.coordination.note = 'Cross-session SQLite coordinator: heartbeat, file leases, conflict gates. Static/no LLM by default.'
+    $manual.mcp_janitor.status = 'automatic'
+    $manual.mcp_janitor.note = 'Automatic stale MCP process cleanup. No LLM/token use; runs on MCP discovery/tool calls.'
     $manual.dashboard.status = 'manual'
     $manual.dashboard.note = 'Only runs when dashboard start is requested.'
     return $J
@@ -172,6 +174,7 @@ function Get-Feature($J, [string]$Name) {
         'wiki' { return [bool]$J.manual_features.llmwiki.enabled }
         'code-index' { return [bool]$J.manual_features.code_index.enabled }
         'coordination' { return [bool]$J.manual_features.coordination.enabled }
+        'mcp-janitor' { return [bool]$J.manual_features.mcp_janitor.enabled }
         'dashboard' { return [bool]$J.manual_features.dashboard.enabled }
         default { throw "Unknown feature '$Name'. Run: harness-toggle.bat list" }
     }
@@ -191,6 +194,7 @@ function Feature-Note([string]$Name) {
         'wiki' { return 'On-demand llmwiki preference marker; no daemon by itself.' }
         'code-index' { return 'On-demand semantic/code index preference marker; builds when requested.' }
         'coordination' { return 'Static cross-session coordinator: sessions, leases, conflict checks; no token use.' }
+        'mcp-janitor' { return 'Automatic stale MCP process janitor. Kills only proven stale/scratch/over-cap mcp_server.py processes; no token use.' }
         'dashboard' { return 'Manual web dashboard marker; action dashboard start launches server.py.' }
         'mcp-bridges' { return 'Read-only/static MCP tools: install manifest, graph review, adapter parity, MCP inventory, context budget, workflow/UI routers, bug repro guard, Hallmark/Spec Kit, Office bridge, scope guard. No profile toggle needed.' }
         'auto-pilot-mode' { return 'safe = conservative checks, max = aggressive fan-out.' }
@@ -232,6 +236,7 @@ function Set-Feature([string]$Name, [bool]$Value) {
             'wiki' { Set-Manual $j 'llmwiki' $Value }
             'code-index' { Set-Manual $j 'code_index' $Value }
             'coordination' { Set-Manual $j 'coordination' $Value }
+            'mcp-janitor' { Set-Manual $j 'mcp_janitor' $Value }
             'dashboard' { Set-Manual $j 'dashboard' $Value }
             default { throw "Unknown feature '$Name'. Run: harness-toggle.bat list" }
         }
@@ -298,6 +303,7 @@ function Set-Profile([string]$Name) {
             Set-Manual $j 'hooks' $false
             Set-Manual $j 'lessons' $false
             Set-Manual $j 'coordination' $false
+            Set-Manual $j 'mcp_janitor' $true
             Set-Manual $j 'dashboard' $false
         }
         'light' {
@@ -321,6 +327,7 @@ function Set-Profile([string]$Name) {
             Set-Manual $j 'llmwiki' $true
             Set-Manual $j 'code_index' $true
             Set-Manual $j 'coordination' $true
+            Set-Manual $j 'mcp_janitor' $true
             Set-Manual $j 'dashboard' $false
         }
         'standard' {
@@ -344,6 +351,7 @@ function Set-Profile([string]$Name) {
             Set-Manual $j 'llmwiki' $true
             Set-Manual $j 'code_index' $true
             Set-Manual $j 'coordination' $true
+            Set-Manual $j 'mcp_janitor' $true
         }
         'balanced' {
             $j.auto_pilot.enabled = $true
@@ -366,6 +374,7 @@ function Set-Profile([string]$Name) {
             Set-Manual $j 'llmwiki' $true
             Set-Manual $j 'code_index' $true
             Set-Manual $j 'coordination' $true
+            Set-Manual $j 'mcp_janitor' $true
         }
         'review' {
             $j.auto_pilot.enabled = $true
@@ -388,6 +397,7 @@ function Set-Profile([string]$Name) {
             Set-Manual $j 'llmwiki' $true
             Set-Manual $j 'code_index' $true
             Set-Manual $j 'coordination' $true
+            Set-Manual $j 'mcp_janitor' $true
         }
         'heavy' {
             $j.auto_pilot.enabled = $true
@@ -410,6 +420,7 @@ function Set-Profile([string]$Name) {
             Set-Manual $j 'llmwiki' $true
             Set-Manual $j 'code_index' $true
             Set-Manual $j 'coordination' $true
+            Set-Manual $j 'mcp_janitor' $true
         }
         'max' {
             $j.auto_pilot.enabled = $true
@@ -432,6 +443,7 @@ function Set-Profile([string]$Name) {
             Set-Manual $j 'llmwiki' $true
             Set-Manual $j 'code_index' $true
             Set-Manual $j 'coordination' $true
+            Set-Manual $j 'mcp_janitor' $true
             Set-Manual $j 'dashboard' $false
         }
             default { throw "Unknown profile '$Name'. Use off, light, standard, balanced/4, review/5, heavy/7, or max." }
@@ -478,7 +490,7 @@ function Show-Status {
     Write-Host ''
     Write-Host ("{0,-16} {1,-7} {2}" -f 'feature', 'value', 'note')
     Write-Host ("{0,-16} {1,-7} {2}" -f '-------', '-----', '----')
-    foreach ($featureName in @('llm','finops','hooks','lessons','auto-pilot','auto-pilot-llm','auto-watch','auto-watch-llm','static-llm','wiki','code-index','coordination','dashboard')) {
+    foreach ($featureName in @('llm','finops','hooks','lessons','auto-pilot','auto-pilot-llm','auto-watch','auto-watch-llm','static-llm','wiki','code-index','coordination','mcp-janitor','dashboard')) {
         Write-Host ("{0,-16} {1,-7} {2}" -f $featureName, (Get-Feature $j $featureName), (Feature-Note $featureName))
     }
     Write-Host ("{0,-16} {1,-7} {2}" -f 'auto-pilot-mode', $j.auto_pilot.mode, (Feature-Note 'auto-pilot-mode'))
@@ -521,6 +533,7 @@ Features you can toggle:
   wiki             On-demand llmwiki preference marker; no daemon by itself.
   code-index       On-demand semantic/code index preference marker.
   coordination     Static cross-session coordinator: heartbeat, leases, conflict gates.
+  mcp-janitor      Automatic stale MCP process cleanup; no LLM/token use.
   dashboard        Manual web dashboard marker + dashboard start action.
 
 MCP-only/read-only tools, installed by full setup and not toggled here:

@@ -13,12 +13,12 @@ import re
 import socket
 import statistics
 import subprocess
+import tempfile
 import time
 from collections import Counter, defaultdict
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 import httpx
 
@@ -28,24 +28,66 @@ from agents import AgentRole
 from .fix import suggest_fix
 
 _log = logging.getLogger("harness.analysis")
-_LOAD_TEST_DNS_LOCK = asyncio.Lock()
+_LLM_REDACTIONS = (
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|SECRET KEY)-----[\s\S]*?-----END [A-Z0-9 ]*(?:PRIVATE KEY|SECRET KEY)-----"), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"(?i)(Authorization\s*[:=]\s*(?:Bearer|Basic)\s+)[A-Za-z0-9_\-.=:+/]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@]+(@)"), r"\1[REDACTED]\2"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"), "[REDACTED_JWT]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_ACCESS_KEY]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"\bsk_live_[A-Za-z0-9]{16,}\b"), "sk_live_[REDACTED]"),
+    (re.compile(r"\bsk-[A-Za-z0-9_\-]{12,}\b"), "sk-[REDACTED]"),
+    (re.compile(r"(?i)(\b(?:password|passwd|pwd|api[_-]?key|secret[_-]?key|token|auth[_-]?token)\b\s*[:=]\s*)(['\"])[^'\"\r\n]{1,1000}\2"), r"\1\2[REDACTED]\2"),
+    (re.compile(r"(?i)(\b(?:password|passwd|pwd|api[_-]?key|secret[_-]?key|token|auth[_-]?token)\b\s*[:=]\s*['\"]?)[^'\"\s#]+"), r"\1[REDACTED]"),
+)
+
+
+def _redact_for_llm(text: str) -> str:
+    redacted = str(text or "")
+    for pattern, repl in _LLM_REDACTIONS:
+        redacted = pattern.sub(repl, redacted)
+    return redacted
 
 
 def _optional_llm_enabled() -> bool:
     return bool_flag("HARNESS_STATIC_LLM", False, root=WORKSPACE_ROOT)
 
 
+def _schema_baseline_shape_ok(data: object) -> bool:
+    if not isinstance(data, dict):
+        return False
+    for file_path, file_models in data.items():
+        if not isinstance(file_path, str) or not isinstance(file_models, dict):
+            return False
+        for class_name, fields in file_models.items():
+            if not isinstance(class_name, str) or not isinstance(fields, list):
+                return False
+            for field in fields:
+                if not isinstance(field, dict) or not isinstance(field.get("name"), str) or not isinstance(field.get("type"), str):
+                    return False
+    return True
+
+
 async def schema_drift(baseline_schema: Optional[str] = None) -> dict:
     """Quét các Pydantic models và so sánh với baseline để phát hiện drift."""
     warnings = []
+    root = Path(WORKSPACE_ROOT).resolve()
     
     py_files = []
-    for r_dir, _, files_in_dir in os.walk(WORKSPACE_ROOT):
-        if any(p in r_dir for p in [".git", "node_modules", ".harness_worktree", ".gemini", ".claude"]):
+    skip_dirs = {".git", "node_modules", ".harness_worktree", ".gemini", ".claude"}
+    for r_dir, dirs_in_dir, files_in_dir in os.walk(WORKSPACE_ROOT):
+        dirs_in_dir[:] = [d for d in dirs_in_dir if d not in skip_dirs and not d.startswith(".harness_")]
+        if set(Path(r_dir).parts) & skip_dirs:
             continue
         for f in files_in_dir:
             if f.endswith(".py"):
-                py_files.append(os.path.join(r_dir, f))
+                try:
+                    resolved = (Path(r_dir) / f).resolve()
+                except OSError:
+                    continue
+                if root == resolved or root in resolved.parents:
+                    py_files.append(str(resolved))
                 
     current_schema = {}
     
@@ -84,20 +126,36 @@ async def schema_drift(baseline_schema: Optional[str] = None) -> dict:
             current_schema[rel_path] = file_models
             
     baseline = {}
-    baseline_file = os.path.join(WORKSPACE_ROOT, ".harness_schema_baseline.json")
+    baseline_path = root / ".harness_schema_baseline.json"
+    baseline_file = str(baseline_path)
+    try:
+        resolved_baseline = baseline_path.resolve()
+    except OSError:
+        resolved_baseline = None
+    baseline_path_ok = bool(resolved_baseline and (root == resolved_baseline or root in resolved_baseline.parents))
     
     if baseline_schema:
         try:
-            baseline = json.loads(baseline_schema)
+            loaded_baseline = json.loads(baseline_schema)
+            if _schema_baseline_shape_ok(loaded_baseline):
+                baseline = loaded_baseline
+            else:
+                warnings.append("baseline_schema shape không hợp lệ, bỏ qua baseline_schema")
         except Exception:
             warnings.append("Không thể parse baseline_schema từ input, dùng baseline file thay thế")
             
-    if not baseline and os.path.isfile(baseline_file):
+    if not baseline and baseline_path_ok and resolved_baseline and resolved_baseline.is_file():
         try:
-            with open(baseline_file, "r", encoding="utf-8") as f:
-                baseline = json.load(f)
+            with resolved_baseline.open("r", encoding="utf-8") as f:
+                loaded_baseline = json.load(f)
+            if _schema_baseline_shape_ok(loaded_baseline):
+                baseline = loaded_baseline
+            else:
+                warnings.append("Baseline file .harness_schema_baseline.json shape không hợp lệ, bỏ qua")
         except Exception:
             warnings.append("Lỗi đọc file baseline .harness_schema_baseline.json")
+    elif not baseline and (baseline_path.exists() or baseline_path.is_symlink()):
+        warnings.append("Bỏ qua baseline symlink/path nằm ngoài WORKSPACE_ROOT")
             
     drift = {
         "added": {},
@@ -155,12 +213,23 @@ async def schema_drift(baseline_schema: Optional[str] = None) -> dict:
         if file_path not in current_schema:
             drift["removed"][file_path] = file_models
             
-    if not os.path.isfile(baseline_file):
+    if not baseline_path.exists() and not baseline_path.is_symlink():
         try:
-            with open(baseline_file, "w", encoding="utf-8") as f:
+            base_dir = os.path.dirname(baseline_file)
+            fd, tmp_path = tempfile.mkstemp(prefix=".harness_schema_baseline.", suffix=".tmp", dir=base_dir, text=True)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(current_schema, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, baseline_file)
             warnings.append("Đã tự tạo file baseline mới tại .harness_schema_baseline.json")
         except Exception:
+            try:
+                if "tmp_path" in locals() and os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+            except Exception:
+                pass
             pass
             
     has_drift = bool(drift["added"] or drift["removed"] or drift["changed"])
@@ -172,34 +241,49 @@ async def schema_drift(baseline_schema: Optional[str] = None) -> dict:
     }
 
 
-async def telemetry_debugger(log_content: str) -> dict:
+async def telemetry_debugger(log_content: str, allowed_files: list[str] | None = None) -> dict:
     """Chẩn đoán lỗi từ log telemetry (ví dụ: stack trace)."""
     warnings = []
-    
-    matches = re.findall(r"file\s+\"([^\"]+\.py)\",\s+line\s+(\d+)", log_content.lower())
+    if not isinstance(log_content, str) or not log_content.strip():
+        return {
+            "files_analyzed": [],
+            "fix_result": {"root_cause": "", "patch": "", "warnings": []},
+            "warnings": ["log_content phải là string không rỗng"],
+        }
+    root = Path(WORKSPACE_ROOT).resolve()
+    allowed: set[str] = set()
+    for raw in allowed_files or []:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            resolved = (root / raw).resolve()
+        except OSError:
+            continue
+        if root == resolved or root in resolved.parents:
+            allowed.add(os.path.relpath(resolved, root))
+
+    matches = re.findall(r"file\s+\"([^\"]+\.py)\",\s+line\s+(\d+)", log_content, flags=re.IGNORECASE)
     target_files = []
     for fpath, line in matches:
-        rel_p = os.path.relpath(fpath, WORKSPACE_ROOT)
-        if not rel_p.startswith("..") and os.path.exists(os.path.join(WORKSPACE_ROOT, rel_p)):
+        try:
+            resolved = Path(fpath)
+            if not resolved.is_absolute():
+                resolved = root / resolved
+            resolved = resolved.resolve()
+        except OSError:
+            continue
+        rel_p = os.path.relpath(resolved, root)
+        if rel_p in allowed and os.path.exists(os.path.join(WORKSPACE_ROOT, rel_p)):
             target_files.append(rel_p)
             
     target_files = list(set(target_files))
-    
-    if not target_files:
-        for r_dir, _, files_in_dir in os.walk(WORKSPACE_ROOT):
-            if any(p in r_dir for p in [".git", "node_modules", ".harness_worktree"]):
-                continue
-            for f in files_in_dir:
-                if f.endswith(".py"):
-                    target_files.append(os.path.relpath(os.path.join(r_dir, f), WORKSPACE_ROOT))
-                    if len(target_files) >= 3:
-                        break
-            if len(target_files) >= 3:
-                break
+    if matches and not target_files:
+        warnings.append("telemetry_debugger ignored log file paths because allowed_files was not provided or did not match.")
                 
     _log.debug("[Harness Telemetry Debugger] Phát hiện %d file liên quan", len(target_files))
+    redacted_log = _redact_for_llm(log_content)[:50_000]
     fix_res = await suggest_fix(
-        error=f"Lỗi telemetry phát hiện crash:\n{log_content}",
+        error=f"Lỗi telemetry phát hiện crash:\n{redacted_log}",
         files=target_files if target_files else None
     )
     
@@ -221,7 +305,10 @@ async def semantic_search(query: str, top_k: int = 5) -> dict:
     """Tìm kiếm file/hàm/class trong codebase (polyglot, 158 ngôn ngữ) dựa trên FTS5 + tree-sitter."""
     from .codebase_index import get_index
     idx = get_index()
-    top_k = max(1, min(100, int(top_k)))
+    try:
+        top_k = max(1, min(100, int(top_k)))
+    except (TypeError, ValueError):
+        return {"error": "top_k phải là số nguyên", "warnings": []}
     results = idx.search(query, top_k=top_k)
     return {"query": query, "results": results, "warnings": []}
 
@@ -230,7 +317,20 @@ async def dead_code_scanner() -> dict:
     """Quét codebase polyglot để phát hiện mã nguồn chết (dead code) — hàm/class không được gọi từ bất cứ đâu."""
     from .codebase_index import get_index
     idx = get_index()
-    dead = idx.find_dead_code()
+    raw_dead = idx.find_dead_code()
+    filtered_out = 0
+    dead: list[dict] = []
+    for item in raw_dead:
+        path = str(item.get("path") or item.get("file") or "").replace("\\", "/").lower()
+        symbol = str(item.get("symbol") or "")
+        suffix = symbol.rsplit(".", 1)[-1]
+        if path.endswith((".md", ".rst", ".txt", ".adoc")):
+            filtered_out += 1
+            continue
+        if "." in symbol and suffix.startswith("_"):
+            filtered_out += 1
+            continue
+        dead.append(item)
 
     # LLM đánh giá impact và priority cho từng dead symbol
     llm_analysis: dict = {}
@@ -268,7 +368,7 @@ async def dead_code_scanner() -> dict:
         "dead_symbols": dead,
         "dead_symbols_count": len(dead),
         "llm_analysis": llm_analysis,
-        "warnings": [],
+        "warnings": [f"Filtered {filtered_out} doc/nested-helper false positives."] if filtered_out else [],
     }
 
 
@@ -285,54 +385,11 @@ async def index_codebase(force: bool = False) -> dict:
 
 def profiler(code: str, iterations: int = 1) -> dict:
     """Chạy phân tích hiệu năng (profiling) một đoạn code Python sử dụng cProfile và tracemalloc."""
-    import cProfile
-    import pstats
-    import io
-    import tracemalloc
-    
-    warnings = []
-    local_scope = {}
-    global_scope = {"__builtins__": __builtins__}
-    
-    pr = cProfile.Profile()
-    tracemalloc.start()
-    
-    try:
-        pr.enable()
-        for _ in range(iterations):
-            exec(code, global_scope, local_scope)
-        pr.disable()
-    except Exception as e:
-        tracemalloc.stop()
-        return {"error": f"Lỗi thực thi code trong profiler: {e}", "warnings": warnings}
-        
-    peak_mem = tracemalloc.get_traced_memory()[1]
-    tracemalloc.stop()
-    
-    s = io.StringIO()
-    ps = pstats.Stats(pr, stream=s).sort_stats('cumulative')
-    ps.print_stats(30)
-    
-    profile_output = s.getvalue()
-    
-    func_stats = []
-    for func, stat in ps.stats.items():
-        cc, nc, tt, ct, callers = stat
-        func_name = f"{func[2]} ({func[0]}:{func[1]})"
-        func_stats.append({
-            "function": func_name,
-            "calls": nc,
-            "tottime_ms": round(tt * 1000, 3),
-            "cumtime_ms": round(ct * 1000, 3)
-        })
-        
-    func_stats.sort(key=lambda x: x["cumtime_ms"], reverse=True)
-
     return {
-        "profile_raw": profile_output,
-        "top_functions": func_stats[:15],
-        "peak_memory_kb": round(peak_mem / 1024, 2),
-        "warnings": warnings
+        "error": "profiler(code) disabled: executing arbitrary Python in the harness process is unsafe.",
+        "warnings": [
+            "Use run_in_sandbox with explicit HARNESS_ALLOW_RUN_IN_SANDBOX=1 for trusted local debug, or add an allowlisted benchmark command."
+        ],
     }
 
 
@@ -365,26 +422,72 @@ def _iter_candidate_files(
     root = Path(WORKSPACE_ROOT).resolve()
     exts = exts or _TEXT_EXTS
     collected: list[Path] = []
+    seen_collect: set[str] = set()
+    truncated = False
+
+    def _add_candidate(path: Path) -> None:
+        nonlocal truncated
+        if len(collected) >= _MAX_SCAN_FILES:
+            truncated = True
+            return
+        key = str(path)
+        if key in seen_collect:
+            return
+        seen_collect.add(key)
+        collected.append(path)
+
+    def _resolve_within_root(path: Path) -> Path | None:
+        try:
+            resolved = path.resolve()
+        except Exception:
+            return None
+        if root != resolved and root not in resolved.parents:
+            return None
+        return resolved
+
+    def _skip_path(path: Path) -> bool:
+        return any(part in _SKIP_DIRS or part.startswith(".harness_") for part in path.parts)
+
+    def _walk_files(base: Path):
+        def _onerror(_err: OSError) -> None:
+            return None
+
+        for dirpath, dirnames, filenames in os.walk(base, topdown=True, onerror=_onerror):
+            dir_path = Path(dirpath)
+            if _skip_path(dir_path):
+                dirnames[:] = []
+                continue
+            dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".harness_")]
+            for filename in filenames:
+                yield dir_path / filename
 
     def _safe_add(p: Path) -> None:
+        nonlocal truncated
         try:
-            resolved = p.resolve()
-            if root != resolved and root not in resolved.parents:
+            if len(collected) >= _MAX_SCAN_FILES:
+                truncated = True
+                return
+            resolved = _resolve_within_root(p)
+            if resolved is None:
                 return
             if resolved.is_file():
                 if skip_env and _is_env_file(resolved.name):
                     return
                 if resolved.suffix.lower() in exts or (not skip_env and resolved.name.startswith(".env")):
-                    collected.append(resolved)
+                    _add_candidate(resolved)
             elif resolved.is_dir():
-                for child in resolved.rglob("*"):
-                    if any(part in _SKIP_DIRS or part.startswith(".harness_") for part in child.parts):
+                for child in _walk_files(resolved):
+                    if len(collected) >= _MAX_SCAN_FILES:
+                        truncated = True
+                        break
+                    resolved_child = _resolve_within_root(child)
+                    if resolved_child is None:
                         continue
-                    if child.is_file():
-                        if skip_env and _is_env_file(child.name):
+                    if resolved_child.is_file():
+                        if skip_env and (_is_env_file(child.name) or _is_env_file(resolved_child.name)):
                             continue
                         if child.suffix.lower() in exts or (not skip_env and child.name.startswith(".env")):
-                            collected.append(child.resolve())
+                            _add_candidate(resolved_child)
         except Exception:
             pass
 
@@ -393,23 +496,21 @@ def _iter_candidate_files(
             if p and isinstance(p, str):
                 _safe_add(root / p)
     else:
-        for child in root.rglob("*"):
-            if any(part in _SKIP_DIRS or part.startswith(".harness_") for part in child.parts):
+        for child in _walk_files(root):
+            if len(collected) >= _MAX_SCAN_FILES:
+                truncated = True
+                break
+            resolved_child = _resolve_within_root(child)
+            if resolved_child is None:
                 continue
-            if child.is_file():
-                if skip_env and _is_env_file(child.name):
+            if resolved_child.is_file():
+                if skip_env and (_is_env_file(child.name) or _is_env_file(resolved_child.name)):
                     continue
                 if child.suffix.lower() in exts or (not skip_env and child.name.startswith(".env")):
-                    collected.append(child.resolve())
+                    _add_candidate(resolved_child)
 
-    seen: set[str] = set()
-    unique: list[Path] = []
-    for p in collected:
-        key = str(p)
-        if key not in seen:
-            seen.add(key)
-            unique.append(p)
-    return unique
+    _iter_candidate_files.last_truncated = truncated
+    return collected[:_MAX_SCAN_FILES]
 
 
 def _read_text(path: Path, limit: int = 300_000) -> str:
@@ -444,7 +545,7 @@ def _parse_env_keys(path: Path) -> tuple[set[str], list[str]]:
         return set(), [f"{_relpath(path)}: file không tồn tại"]
     keys: set[str] = set()
     try:
-        for idx, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+        for idx, line in enumerate(path.read_text(encoding="utf-8-sig", errors="replace").splitlines(), start=1):
             stripped = line.strip()
             if not stripped or stripped.startswith("#"):
                 continue
@@ -537,12 +638,38 @@ _SECRET_PATTERNS: list[tuple[str, str, str]] = [
     ("authorization_header",  r"(?i)\bAuthorization\b['\"]?\s*[:=]\s*['\"](?:Bearer|Basic)\s+[A-Za-z0-9_\-\.=:+/]{8,}['\"]", "high"),
 ]
 
-_ALLOWLIST_MARKERS = ("# pragma: allowlist secret", "noqa: secret", "nosecret", "# nosec")
+_ALLOWLIST_MARKERS = (
+    "# pragma: allowlist secret",
+)
+_TEST_SECRET_MARKER = "# pragma: test-secret"
+_TEST_PATH_PARTS = {"test", "tests", "fixture", "fixtures"}
+
+
+def _is_test_secret_path(path: str) -> bool:
+    normalized = str(path or "").replace("\\", "/").lower()
+    parts = set(normalized.split("/"))
+    name = normalized.rsplit("/", 1)[-1]
+    return bool(parts & _TEST_PATH_PARTS) or name.startswith("test_") or name.endswith(("_test.py", "test.py"))
+
+
+def _secret_allowlisted(lines: list[str], lineno: int, *, window: int = 2, rel_path: str = "") -> bool:
+    try:
+        idx = max(0, int(lineno) - 1)
+    except (TypeError, ValueError):
+        return False
+    line = lines[idx] if idx < len(lines) else ""
+    start = max(1, int(lineno) - window)
+    end = min(len(lines), int(lineno) + window)
+    nearby = "\n".join(lines[start - 1:end])
+    if any(marker in line for marker in _ALLOWLIST_MARKERS):
+        return True
+    return _TEST_SECRET_MARKER in nearby and _is_test_secret_path(rel_path)
 
 
 def _redact_secret_snippet(snippet: str) -> str:
     text = str(snippet or "")[:240]
     if re.search(r"-----BEGIN(?: [A-Z]+)? PRIVATE KEY-----", text.replace("\\n", "\n")):
+        # pragma: allowlist secret - redacted scanner output marker.
         return "-----BEGIN PRIVATE KEY-----<redacted>"
     env_match = re.match(r"^(\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*)(.*)$", text)
     if env_match:
@@ -573,24 +700,22 @@ async def secret_scanner(paths: list[str] | None = None) -> dict:
     warnings: list[str] = []
 
     files = _iter_candidate_files(paths, skip_env=False)
+    if getattr(_iter_candidate_files, "last_truncated", False):
+        warnings.append(f"Quá nhiều file, chỉ quét tối đa {_MAX_SCAN_FILES} file.")
     if not files:
         return {"findings": [], "findings_count": 0, "scanned_files": 0, "warnings": warnings}
 
     files = sorted(files)  # deterministic order before quota cut
-    if len(files) > _MAX_SCAN_FILES:
-        skipped = len(files) - _MAX_SCAN_FILES
-        warnings.append(f"Quá nhiều file ({len(files)}), chỉ quét {_MAX_SCAN_FILES} file; bỏ qua {skipped} file.")
-        files = files[:_MAX_SCAN_FILES]
 
     for path in files:
-        content = _read_text(path)
+        content = _read_text(path, limit=2_000_000)
         if not content:
             continue
         rel = _relpath(path)
         lines = content.splitlines()
 
         for idx, line in enumerate(lines, start=1):
-            if any(m in line for m in _ALLOWLIST_MARKERS):
+            if _secret_allowlisted(lines, idx, window=1, rel_path=rel):
                 continue
             for secret_type, pattern, severity in _SECRET_PATTERNS:
                 if re.search(pattern, line):
@@ -605,7 +730,7 @@ async def secret_scanner(paths: list[str] | None = None) -> dict:
                 for m in re.finditer(pattern, content, re.DOTALL | re.MULTILINE):
                     lineno = content.count("\n", 0, m.start()) + 1
                     snippet = content[m.start():m.start() + 120].replace("\n", "\\n")
-                    if any(marker in snippet for marker in _ALLOWLIST_MARKERS):
+                    if _secret_allowlisted(lines, lineno, window=2, rel_path=rel):
                         continue
                     findings.append({
                         "file": rel, "line": lineno, "type": secret_type,
@@ -620,12 +745,21 @@ async def secret_scanner(paths: list[str] | None = None) -> dict:
                 collector = _StringLiteralCollector()
                 collector.visit(tree)
                 for lineno, value in collector.items:
+                    if _secret_allowlisted(lines, lineno, window=2, rel_path=rel):
+                        continue
                     candidate = value.replace("\n", "").strip()
                     if len(candidate) < 24:
                         continue
+                    lowered_candidate = candidate.lower()
+                    if (
+                        "/" in candidate
+                        or "\\" in candidate
+                        or re.fullmatch(r"abcdefghijklmnopqrstuvwxyz(?:[0-9]+)?", lowered_candidate)
+                    ):
+                        continue
                     if not re.fullmatch(r"[A-Za-z0-9_\-=/+.]+", candidate):
                         continue
-                    if any(x in candidate.lower() for x in ("example", "dummy", "sample", "test", "localhost", "changeme")):
+                    if any(x in lowered_candidate for x in ("example", "dummy", "sample", "test", "localhost", "changeme")):
                         continue
                     entropy = _shannon_entropy(candidate)
                     if entropy >= 4.2:
@@ -772,13 +906,22 @@ async def env_parity_checker(example_file: str = ".env.example", env_file: str =
     warnings: list[str] = []
     root = Path(WORKSPACE_ROOT).resolve()
 
-    for raw in (example_file, env_file):
-        resolved = (root / raw).resolve()
+    resolved_paths: dict[str, Path] = {}
+    display_paths: dict[str, str] = {}
+    for label, raw in (("example_file", example_file), ("env_file", env_file)):
+        if not isinstance(raw, str) or not raw.strip():
+            return {"error": f"{label} phải là string không rỗng", "warnings": warnings}
+        try:
+            resolved = (root / raw).resolve()
+        except (OSError, ValueError) as exc:
+            return {"error": f"{label} path không hợp lệ: {raw!r}", "warnings": warnings + [str(exc)]}
         if root != resolved and root not in resolved.parents:
             return {"error": f"Path nằm ngoài WORKSPACE_ROOT: {raw}", "warnings": warnings}
+        resolved_paths[label] = resolved
+        display_paths[label] = os.path.relpath(resolved, root)
 
-    example_keys, w1 = _parse_env_keys(root / example_file)
-    env_keys, w2 = _parse_env_keys(root / env_file)
+    example_keys, w1 = _parse_env_keys(resolved_paths["example_file"])
+    env_keys, w2 = _parse_env_keys(resolved_paths["env_file"])
     warnings.extend(w1)
     warnings.extend(w2)
 
@@ -787,8 +930,8 @@ async def env_parity_checker(example_file: str = ".env.example", env_file: str =
     score = max(0, 100 - len(missing) * 10 - len(extra) * 3)
 
     return {
-        "example_file": example_file,
-        "env_file": env_file,
+        "example_file": display_paths["example_file"],
+        "env_file": display_paths["env_file"],
         "missing_in_env": missing,
         "extra_in_env": extra,
         "common_keys_count": len(example_keys & env_keys),
@@ -888,25 +1031,33 @@ def _is_ssrf_blocked(url: str) -> str | None:
     return _ssrf_checked_target(url)[2]
 
 
-@contextmanager
-def _pinned_getaddrinfo(hostname: str, infos: list):
-    original = socket.getaddrinfo
-    host_key = hostname.lower().rstrip(".")
+def _pinned_http_url(url: str, hostname: str, infos: list) -> tuple[str | None, dict[str, str], str | None]:
+    """Build an HTTP URL that connects to a validated IP while preserving Host."""
+    parsed = urlparse(url)
+    if parsed.scheme == "https" and not _is_ip_literal_host(hostname):
+        return (
+            None,
+            {},
+            "Load tester không pin DNS cho HTTPS hostname trong process MCP; dùng IP literal hoặc endpoint test nội bộ rõ ràng.",
+        )
+    if _is_ip_literal_host(hostname):
+        return url, {}, None
+    if not infos:
+        return None, {}, "Không có địa chỉ đã validate để pin request."
 
-    def pinned(host, port, *args, **kwargs):
-        try:
-            requested = str(host).lower().rstrip(".")
-        except Exception:
-            requested = ""
-        if requested == host_key:
-            return infos
-        return original(host, port, *args, **kwargs)
-
-    socket.getaddrinfo = pinned
-    try:
-        yield
-    finally:
-        socket.getaddrinfo = original
+    sockaddr = infos[0][4]
+    ip_str = sockaddr[0]
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    default_port = 443 if parsed.scheme == "https" else 80
+    ip_netloc = f"[{ip_str}]" if ":" in ip_str else ip_str
+    if port:
+        ip_netloc = f"{ip_netloc}:{port}"
+    path = parsed.path or "/"
+    target_url = urlunparse((parsed.scheme, ip_netloc, path, parsed.params, parsed.query, ""))
+    host_header = hostname
+    if parsed.port and parsed.port != default_port:
+        host_header = f"{hostname}:{parsed.port}"
+    return target_url, {"Host": host_header}, None
 
 
 async def load_tester(url: str, requests_count: int = 100, concurrency: int = 10, method: str = "GET") -> dict:
@@ -939,6 +1090,9 @@ async def load_tester(url: str, requests_count: int = 100, concurrency: int = 10
     http_method = method.upper().strip()
     if http_method not in {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}:
         return {"error": f"method không hỗ trợ: {http_method}", "warnings": warnings}
+    request_url, request_headers, pin_err = _pinned_http_url(url, hostname or "", pinned_infos)
+    if pin_err:
+        return {"error": pin_err, "warnings": warnings}
 
     semaphore = asyncio.Semaphore(concurrency)
     results: list[dict] = []
@@ -947,7 +1101,7 @@ async def load_tester(url: str, requests_count: int = 100, concurrency: int = 10
         async with semaphore:
             t0 = time.perf_counter()
             try:
-                resp = await client.request(http_method, url)
+                resp = await client.request(http_method, request_url, headers=request_headers)
                 ms = (time.perf_counter() - t0) * 1000
                 redirect_error = ""
                 if 300 <= resp.status_code < 400 and resp.headers.get("location"):
@@ -969,12 +1123,7 @@ async def load_tester(url: str, requests_count: int = 100, concurrency: int = 10
     limits = httpx.Limits(max_connections=max(concurrency, 1), max_keepalive_connections=max(concurrency, 1))
     wall_t0 = time.perf_counter()
     async with httpx.AsyncClient(timeout=timeout, limits=limits, follow_redirects=False, trust_env=False) as client:
-        if _is_ip_literal_host(hostname or ""):
-            await asyncio.gather(*(_one(client, i) for i in range(requests_count)))
-        else:
-            async with _LOAD_TEST_DNS_LOCK:
-                with _pinned_getaddrinfo(hostname or "", pinned_infos):
-                    await asyncio.gather(*(_one(client, i) for i in range(requests_count)))
+        await asyncio.gather(*(_one(client, i) for i in range(requests_count)))
     total_s = time.perf_counter() - wall_t0
 
     if not results:
@@ -1026,6 +1175,8 @@ async def complexity_analyzer(paths: list[str] | None = None, threshold: int = 1
     if threshold < 1:
         return {"error": "threshold phải >= 1", "warnings": warnings}
     py_files = _iter_candidate_files(paths, exts={".py"})
+    if getattr(_iter_candidate_files, "last_truncated", False):
+        warnings.append(f"Quá nhiều file, chỉ phân tích tối đa {_MAX_SCAN_FILES} file.")
     if not py_files:
         return {"threshold": threshold, "files_scanned": 0, "functions_analyzed": 0, "hotspots": [], "warnings": warnings}
 

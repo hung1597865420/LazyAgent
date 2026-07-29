@@ -45,6 +45,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "context_auditor": ("tools.ops", "context_auditor"),
     "goal_runner_control": ("tools.ops", "goal_runner_control"),
     "harness_doctor": ("tools.ops", "harness_doctor"),
+    "mcp_process_heartbeat": ("tools.ops", "mcp_process_heartbeat"),
+    "mcp_process_janitor": ("tools.ops", "mcp_process_janitor"),
     "patch_safety_check": ("tools.ops", "patch_safety_check"),
     "policy_profile": ("tools.ops", "policy_profile"),
     "router_quota_status": ("tools.ops", "router_quota_status"),

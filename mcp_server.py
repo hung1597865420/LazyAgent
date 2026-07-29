@@ -49,6 +49,7 @@ _TOOL_INFLIGHT = 0
 _TOOL_CALL_DEPTH = contextvars.ContextVar("harness_tool_call_depth", default=0)
 _HOT_RELOAD_SIGNATURES: dict[str, tuple[float, int, str]] = {}
 _TOOL_SINGLE_FLIGHTS: dict[str, asyncio.Task] = {}
+_TOOL_SINGLE_FLIGHT_STARTED: dict[str, float] = {}
 _TOOL_SINGLE_FLIGHT_RESULTS: dict[str, tuple[float, list[types.TextContent]]] = {}
 _TOOL_SINGLE_FLIGHT_REPLAY_KEYS: set[str] = set()
 _TOOL_SINGLE_FLIGHT_REPLAY_SECONDS = 60.0
@@ -57,6 +58,9 @@ _TOOL_SINGLE_FLIGHT_THREAD_LOCK = threading.Lock()
 _TOOL_INFLIGHT_THREAD_COND = threading.Condition()
 _HEARTBEAT_THREAD_LOCK = threading.Lock()
 _HEARTBEAT_INFLIGHT = False
+_MCP_JANITOR_THREAD_LOCK = threading.Lock()
+_MCP_JANITOR_INFLIGHT = False
+_MCP_JANITOR_LAST_RUN = 0.0
 _TOOL_SEMS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
 _HOT_RELOAD_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
 
@@ -155,6 +159,7 @@ _NO_BACKGROUND_ON_CANCEL_TOOLS = {
     "goal_runner",
     "panel_review",
     "lesson_curator",
+    "mcp_process_janitor",
     "prod_readiness_gate",
     "quick_task",
     "release_orchestrator",
@@ -339,6 +344,8 @@ def _workspace_for_tool_call(arguments: dict) -> str:
 
 def _tool_call_is_mutating(name: str, arguments: dict) -> bool:
     name = _normalize_tool_name(name)
+    if name == "mcp_process_janitor":
+        return not _boolish_true((arguments or {}).get("dry_run", True))
     if name in _NO_BACKGROUND_ON_CANCEL_TOOLS:
         return True
     action = str((arguments or {}).get("action") or "").strip().lower()
@@ -368,10 +375,44 @@ def _prune_single_flight_results(now: float | None = None) -> None:
         _TOOL_SINGLE_FLIGHT_RESULTS.pop(oldest, None)
 
 
+def _float_env(name: str, default: float, *, min_value: float = 0.0, max_value: float | None = None) -> float:
+    try:
+        value = float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    value = max(min_value, value)
+    if max_value is not None:
+        value = min(value, max_value)
+    return value
+
+
+def _single_flight_stale_seconds(tool_name: str) -> float:
+    name = _normalize_tool_name(tool_name)
+    global_default = _float_env("HARNESS_MCP_SINGLE_FLIGHT_STALE_SECONDS", 300.0, min_value=30.0, max_value=1800.0)
+    if name == "auto_trigger":
+        auto_total = _float_env("HARNESS_AUTO_TOTAL_TIMEOUT", 240.0, min_value=1.0, max_value=270.0)
+        return _float_env(
+            "HARNESS_MCP_AUTO_TRIGGER_STALE_SECONDS",
+            max(global_default, auto_total + 30.0),
+            min_value=30.0,
+            max_value=1800.0,
+        )
+    if name == "panel_review":
+        panel_total = _float_env("HARNESS_MCP_PANEL_TIMEOUT", 240.0, min_value=5.0, max_value=285.0)
+        return _float_env(
+            "HARNESS_MCP_PANEL_STALE_SECONDS",
+            max(global_default, panel_total + 30.0),
+            min_value=30.0,
+            max_value=1800.0,
+        )
+    return global_default
+
+
 async def _forget_single_flight(key: str, task: asyncio.Task) -> None:
     async with _tool_single_flight_lock():
         if _TOOL_SINGLE_FLIGHTS.get(key) is task:
             _TOOL_SINGLE_FLIGHTS.pop(key, None)
+            _TOOL_SINGLE_FLIGHT_STARTED.pop(key, None)
             replay_requested = key in _TOOL_SINGLE_FLIGHT_REPLAY_KEYS
             _TOOL_SINGLE_FLIGHT_REPLAY_KEYS.discard(key)
             if replay_requested and not task.cancelled():
@@ -520,6 +561,7 @@ _FILES_SCHEMA = {
 @app.list_tools()
 async def list_tools() -> list[types.Tool]:
     _ensure_lazy_settings_merge()
+    _kick_mcp_process_janitor("list_tools")
     return [
         types.Tool(
             name="auto_trigger",
@@ -1008,6 +1050,20 @@ async def list_tools() -> list[types.Tool]:
             }},
         ),
         types.Tool(
+            name="mcp_process_janitor",
+            description=(
+                "Static MCP process janitor. dry_run=true lists stale duplicate mcp_server.py processes; "
+                "dry_run=false stops only proven stale/scratch/over-cap processes for the current harness repo."
+            ),
+            inputSchema={"type": "object", "properties": {
+                "dry_run": {"type": "boolean", "description": "Default true. False allows terminating stale duplicate MCP processes."},
+                "max_per_repo": {"type": "integer", "minimum": 1, "maximum": 24},
+                "stale_seconds": {"type": "number", "minimum": 30, "maximum": 7200},
+                "no_heartbeat_seconds": {"type": "number", "minimum": 30, "maximum": 7200},
+                "parent_dead_seconds": {"type": "number", "minimum": 5, "maximum": 1800},
+            }},
+        ),
+        types.Tool(
             name="context_budget",
             description="Estimate loaded rules/skills/MCP tool schema token overhead and include lightweight runtime status without calling 9Router.",
             inputSchema={"type": "object", "properties": {
@@ -1277,18 +1333,26 @@ async def list_tools() -> list[types.Tool]:
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "log_content": {"type": "string", "description": "Log lỗi hoặc stack trace"}
+                    "log_content": {"type": "string", "description": "Log lỗi hoặc stack trace"},
+                    "allowed_files": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "File paths explicit được phép đọc thêm từ stack trace; bỏ trống thì không gửi file content theo log."
+                    }
                 },
                 "required": ["log_content"]
             }
         ),
         types.Tool(
             name="run_in_sandbox",
-            description="Chạy Python code trong sandbox cô lập, giới hạn tài nguyên.",
+            description=(
+                "Chạy Python code trong sandbox cô lập, giới hạn tài nguyên. "
+                "Tool này chỉ chạy Python; JavaScript/TypeScript phải dùng test runner của project."
+            ),
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "code": {"type": "string", "description": "Python code cần chạy"},
+                    "code": {"type": "string", "description": "Python code cần chạy; không gửi JS/TS vào tool này"},
                     "timeout": {"type": "number", "description": "Timeout giây (mặc định 5.0)"}
                 },
                 "required": ["code"]
@@ -1906,6 +1970,26 @@ def _mcp_panel_timeout() -> float:
     return min(285.0, max(10.0, configured))
 
 
+def _mcp_auto_trigger_timeout() -> float:
+    try:
+        configured = float(os.getenv("HARNESS_MCP_AUTO_TRIGGER_TIMEOUT", "150"))
+    except (TypeError, ValueError):
+        configured = 150.0
+    if not math.isfinite(configured) or configured <= 0:
+        configured = 150.0
+    return min(175.0, max(1.0, configured))
+
+
+def _mcp_conflict_check_timeout() -> float:
+    try:
+        configured = float(os.getenv("HARNESS_MCP_CONFLICT_CHECK_TIMEOUT", "5"))
+    except (TypeError, ValueError):
+        configured = 5.0
+    if not math.isfinite(configured) or configured <= 0:
+        configured = 5.0
+    return min(30.0, max(0.1, configured))
+
+
 def _nonempty_str_list(value) -> bool:
     return isinstance(value, list) and bool(value) and all(isinstance(item, str) and item.strip() for item in value)
 
@@ -2194,6 +2278,73 @@ def _schedule_session_heartbeat(tool_name: str, tool_context: contextvars.Contex
     task.add_done_callback(_background_tasks.discard, context=tool_context)
 
 
+def _mcp_janitor_enabled(root: str) -> bool:
+    try:
+        return bool_flag("HARNESS_MCP_JANITOR_ENABLED", True, root=root)
+    except Exception:
+        return os.getenv("HARNESS_MCP_JANITOR_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _mcp_janitor_interval_seconds() -> float:
+    try:
+        raw = float(os.getenv("HARNESS_MCP_JANITOR_INTERVAL_SECONDS", "60"))
+    except (TypeError, ValueError):
+        raw = 60.0
+    return max(10.0, min(raw, 3600.0))
+
+
+def _kick_mcp_process_janitor(reason: str, tool_context: contextvars.Context | None = None) -> None:
+    global _MCP_JANITOR_INFLIGHT, _MCP_JANITOR_LAST_RUN
+    root = _active_workspace()
+    try:
+        st.mcp_process_heartbeat(root=root)
+    except Exception as exc:
+        _log.debug("MCP process heartbeat skipped: %s", exc)
+    if not _mcp_janitor_enabled(root):
+        return
+    now = time.monotonic()
+    with _MCP_JANITOR_THREAD_LOCK:
+        if _MCP_JANITOR_INFLIGHT:
+            return
+        if now - _MCP_JANITOR_LAST_RUN < _mcp_janitor_interval_seconds():
+            return
+        _MCP_JANITOR_INFLIGHT = True
+        _MCP_JANITOR_LAST_RUN = now
+
+    async def _run_janitor() -> None:
+        global _MCP_JANITOR_INFLIGHT
+        try:
+            allow_kill = bool_flag("HARNESS_ALLOW_MCP_JANITOR_KILL", False, root=root)
+            result = await asyncio.to_thread(st.mcp_process_janitor, dry_run=not allow_kill, root=root)
+            killed = result.get("killed", []) if isinstance(result, dict) else []
+            killed_ok = [item for item in killed if isinstance(item, dict) and item.get("ok")]
+            candidates = result.get("candidate_count", 0) if isinstance(result, dict) else 0
+            if killed_ok:
+                _log.warning("MCP process janitor killed %s stale process(es) for %s: %s", len(killed_ok), root, killed_ok)
+            elif candidates:
+                suffix = "" if allow_kill else "; destructive cleanup disabled"
+                _log.info("MCP process janitor found %s candidate(s) for %s during %s%s", candidates, root, reason, suffix)
+        except Exception as exc:
+            _log.debug("MCP process janitor skipped during %s: %s", reason, exc)
+        finally:
+            with _MCP_JANITOR_THREAD_LOCK:
+                _MCP_JANITOR_INFLIGHT = False
+
+    try:
+        if tool_context is None:
+            task = asyncio.create_task(_run_janitor(), name="mcp-process-janitor")
+            _background_tasks.add(task)
+            task.add_done_callback(_background_tasks.discard)
+        else:
+            task = asyncio.create_task(_run_janitor(), name="mcp-process-janitor", context=tool_context)
+            _background_tasks.add(task)
+            task.add_done_callback(_background_tasks.discard, context=tool_context)
+    except Exception:
+        with _MCP_JANITOR_THREAD_LOCK:
+            _MCP_JANITOR_INFLIGHT = False
+        raise
+
+
 def _rotate_bootstrap_log(log_path: Path) -> None:
     try:
         if log_path.exists() and log_path.stat().st_size > 1_000_000:
@@ -2319,12 +2470,14 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
     with workspace_scope(resolved_workspace):
         _mcp_trace(f"{tool_name} before lazy_merge")
         _ensure_lazy_settings_merge()
-        _mcp_trace(f"{tool_name} after lazy_merge before auto_watch")
+        tool_context = contextvars.copy_context()
+        _mcp_trace(f"{tool_name} after lazy_merge before mcp janitor")
+        _kick_mcp_process_janitor(f"call_tool:{tool_name}", tool_context)
+        _mcp_trace(f"{tool_name} after mcp janitor before auto_watch")
         _kick_project_auto_watch()
         _mcp_trace(f"{tool_name} after auto_watch before wiki")
         _kick_auto_wiki_ingest()
         _mcp_trace(f"{tool_name} after wiki before heartbeat")
-        tool_context = contextvars.copy_context()
         _schedule_session_heartbeat(tool_name, tool_context)
         _mcp_trace(f"{tool_name} after heartbeat scheduled")
         allow_background_after_cancel = _allow_background_after_cancel(tool_name, args_for_guard)
@@ -2371,6 +2524,7 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
                 if task is None or task.done():
                     task = asyncio.create_task(_run(), name=f"tool-{run_id}", context=tool_context)
                     _TOOL_SINGLE_FLIGHTS[single_flight_key] = task
+                    _TOOL_SINGLE_FLIGHT_STARTED[single_flight_key] = now
                     _background_tasks.add(task)
                     task.add_done_callback(_background_tasks.discard, context=tool_context)
                     task.add_done_callback(
@@ -2378,13 +2532,35 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
                         context=tool_context,
                     )
                 else:
-                    _log.info("rejecting duplicate in-flight mutating tool %s", tool_name)
-                    task = None
-                    duplicate_inflight_res = _json_response({
-                        "error": "in_flight_duplicate",
-                        "detail": "An identical mutating tool call is already running; retry after it finishes.",
-                        "tool": tool_name,
-                    })
+                    started = _TOOL_SINGLE_FLIGHT_STARTED.get(single_flight_key, now)
+                    elapsed = max(0.0, now - started)
+                    stale_after = _single_flight_stale_seconds(tool_name)
+                    if elapsed >= stale_after:
+                        retry_after = 5.0
+                        _log.warning("rejecting stale in-flight mutating tool %s elapsed=%.1fs; waiting for original worker to exit", tool_name, elapsed)
+                        task = None
+                        duplicate_inflight_res = _json_response({
+                            "error": "stale_in_flight",
+                            "detail": "An identical mutating tool call is still running past the stale threshold; retry after the original worker exits.",
+                            "tool": tool_name,
+                            "elapsed_seconds": round(elapsed, 1),
+                            "stale_after_seconds": round(stale_after, 1),
+                            "retry_after_seconds": retry_after,
+                            "hint": "The server will not start a replacement while the old mutating worker may still be writing.",
+                        })
+                    else:
+                        retry_after = max(1.0, min(30.0, stale_after - elapsed))
+                        _log.info("rejecting duplicate in-flight mutating tool %s elapsed=%.1fs", tool_name, elapsed)
+                        task = None
+                        duplicate_inflight_res = _json_response({
+                            "error": "in_flight_duplicate",
+                            "detail": "An identical mutating tool call is already running; retry after it finishes.",
+                            "tool": tool_name,
+                            "elapsed_seconds": round(elapsed, 1),
+                            "stale_after_seconds": round(stale_after, 1),
+                            "retry_after_seconds": round(retry_after, 1),
+                            "hint": "This is normal for long auto_trigger/panel runs. If elapsed exceeds stale_after, duplicates return stale_in_flight until the original worker exits.",
+                        })
     else:
         task = asyncio.create_task(_run(), name=f"tool-{run_id}", context=tool_context)
         _background_tasks.add(task)
@@ -2483,14 +2659,38 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
             mode = str(mode).strip().lower() if mode is not None else None
             if mode is not None and mode not in {"max", "safe"}:
                 return _json_response({"error": "invalid_argument", "detail": "mode must be one of: max, safe"})
-            return _json_response(await st.auto_trigger(
-                changed_files=args.get("changed_files"),
-                diff=args.get("diff"),
-                task=args.get("task"),
-                stage=stage,
-                mode=mode,
-                exclude_tools=args.get("exclude_tools"),
-            ))
+            mcp_timeout = _mcp_auto_trigger_timeout()
+            try:
+                result = await asyncio.wait_for(
+                    st.auto_trigger(
+                        changed_files=args.get("changed_files"),
+                        diff=args.get("diff"),
+                        task=args.get("task"),
+                        stage=stage,
+                        mode=mode,
+                        exclude_tools=args.get("exclude_tools"),
+                        tool_timeout_s=min(60.0, max(1.0, mcp_timeout - 20.0)),
+                        total_timeout_s=max(1.0, mcp_timeout - 10.0),
+                    ),
+                    timeout=mcp_timeout,
+                )
+                return _json_response(result)
+            except asyncio.TimeoutError:
+                return _json_response({
+                    "status": "degraded",
+                    "error": "auto_trigger_mcp_timeout",
+                    "summary": f"auto_trigger exceeded MCP deadline ({mcp_timeout:.0f}s); returning controlled timeout before the client hangs.",
+                    "agent_guidance": "Run panel_review or narrower auto_trigger with fewer changed_files; inspect selected checks manually if needed.",
+                    "timeout": True,
+                    "timeout_seconds": mcp_timeout,
+                    "stage": stage,
+                    "mode": mode or None,
+                    "files": args.get("changed_files") or [],
+                    "warnings": [
+                        "MCP auto_trigger deadline is intentionally below common 180s client no-progress limits.",
+                        "Auto-trigger panel_review is forced fast/bounded; repeated timeout usually means a static/subprocess check is stuck.",
+                    ],
+                })
 
         if name == "preflight_trigger":
             mode = args.get("mode")
@@ -2554,13 +2754,34 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
             require_lease, lease_error = _parse_optional_bool_arg(args, "require_lease")
             if lease_error:
                 return _json_response({"error": "invalid_argument", "detail": lease_error})
-            return _json_response(st.conflict_check(
-                files=args.get("files"),
-                session_id=args.get("session_id"),
-                task=args.get("task"),
-                stage=args.get("stage", "manual"),
-                require_lease=require_lease,
-            ))
+            conflict_timeout = _mcp_conflict_check_timeout()
+            try:
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        st.conflict_check,
+                        files=args.get("files"),
+                        session_id=args.get("session_id"),
+                        task=args.get("task"),
+                        stage=args.get("stage", "manual"),
+                        require_lease=require_lease,
+                    ),
+                    timeout=conflict_timeout,
+                )
+            except asyncio.TimeoutError:
+                result = {
+                    "status": "degraded",
+                    "timeout": True,
+                    "error": "conflict_check_mcp_timeout",
+                    "timeout_seconds": conflict_timeout,
+                    "stage": args.get("stage", "manual"),
+                    "files": args.get("files") or [],
+                    "conflicts": [],
+                    "warnings": [
+                        "coordination gate timed out at MCP boundary; failed open so the agent can continue auto_trigger/panel_review"
+                    ],
+                    "hint": "Restart stale MCP clients if this repeats; the coordinator DB or workspace filesystem is not responding quickly enough.",
+                }
+            return _json_response(result)
 
         if name == "takeover_stale_claim":
             return _json_response(st.takeover_stale_claim(
@@ -2863,6 +3084,64 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
                 return _json_response({"error": "invalid_argument", "detail": fragmented_error})
             return _json_response(await st.mcp_inventory(fragmented_only=fragmented_only))
 
+        if name == "mcp_process_janitor":
+            dry_run, dry_run_error = _parse_bool_arg(args, "dry_run", True)
+            if dry_run_error:
+                return _json_response({"error": "invalid_argument", "detail": dry_run_error})
+
+            def _optional_int_arg(key: str):
+                value = args.get(key)
+                if value is None:
+                    return None, None
+                try:
+                    parsed = int(value)
+                except (TypeError, ValueError):
+                    return None, f"{key} must be an integer"
+                return parsed, None
+
+            def _optional_float_arg(key: str):
+                value = args.get(key)
+                if value is None:
+                    return None, None
+                try:
+                    parsed = float(value)
+                except (TypeError, ValueError):
+                    return None, f"{key} must be numeric"
+                if not math.isfinite(parsed):
+                    return None, f"{key} must be finite"
+                return parsed, None
+
+            max_per_repo, max_error = _optional_int_arg("max_per_repo")
+            stale_seconds, stale_error = _optional_float_arg("stale_seconds")
+            no_heartbeat_seconds, no_hb_error = _optional_float_arg("no_heartbeat_seconds")
+            parent_dead_seconds, parent_error = _optional_float_arg("parent_dead_seconds")
+            for err in (max_error, stale_error, no_hb_error, parent_error):
+                if err:
+                    return _json_response({"error": "invalid_argument", "detail": err})
+            if max_per_repo is not None and not (1 <= max_per_repo <= 24):
+                return _json_response({"error": "invalid_argument", "detail": "max_per_repo must be between 1 and 24"})
+            for key, value in (
+                ("stale_seconds", stale_seconds),
+                ("no_heartbeat_seconds", no_heartbeat_seconds),
+            ):
+                if value is not None and not (30.0 <= value <= 7200.0):
+                    return _json_response({"error": "invalid_argument", "detail": f"{key} must be between 30 and 7200"})
+            if parent_dead_seconds is not None and not (5.0 <= parent_dead_seconds <= 1800.0):
+                return _json_response({"error": "invalid_argument", "detail": "parent_dead_seconds must be between 5 and 1800"})
+            if not dry_run and not bool_flag("HARNESS_ALLOW_MCP_JANITOR_KILL", False, root=_active_workspace()):
+                return _json_response({
+                    "status": "disabled",
+                    "disabled": True,
+                    "error": "mcp_process_janitor destructive mode is disabled; set HARNESS_ALLOW_MCP_JANITOR_KILL=1 only for trusted maintenance sessions",
+                })
+            return _json_response(st.mcp_process_janitor(
+                dry_run=dry_run,
+                max_per_repo=max_per_repo,
+                stale_seconds=stale_seconds,
+                no_heartbeat_seconds=no_heartbeat_seconds,
+                parent_dead_seconds=parent_dead_seconds,
+            ))
+
         if name == "context_budget":
             include_home, include_home_error = _parse_bool_arg(args, "include_home", True)
             if include_home_error:
@@ -3144,9 +3423,21 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
             log_content = args.get("log_content")
             if not log_content:
                 return _json_response({"error": "Thiếu argument bắt buộc: log_content"})
-            return _json_response(await st.telemetry_debugger(log_content=log_content))
+            allowed_files = args.get("allowed_files")
+            if allowed_files is not None and not isinstance(allowed_files, list):
+                return _json_response({"error": "allowed_files phải là array nếu có"})
+            return _json_response(await st.telemetry_debugger(log_content=log_content, allowed_files=allowed_files))
 
         if name == "run_in_sandbox":
+            if not bool_flag("HARNESS_ALLOW_RUN_IN_SANDBOX", False, root=_active_workspace()):
+                return _json_response({
+                    "status": "disabled",
+                    "disabled": True,
+                    "error": (
+                        "Direct MCP run_in_sandbox is disabled by default because it executes local Python with user privileges. "
+                        "Set HARNESS_ALLOW_RUN_IN_SANDBOX=1 only for a trusted debugging session."
+                    ),
+                })
             code = args.get("code")
             if not code:
                 return _json_response({"error": "Thiếu argument bắt buộc: code"})

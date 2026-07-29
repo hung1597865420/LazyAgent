@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from importlib import import_module
 from typing import Any
+from tools import _EXPORTS as _TOOLS_EXPORTS
 
 _EXPORTS: dict[str, tuple[str, str]] = {
     "WORKSPACE_ROOT": ("tools.core", "WORKSPACE_ROOT"),
@@ -77,6 +78,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "harness_doctor": ("tools.ops", "harness_doctor"),
     "install_manifest": ("tools.ops", "install_manifest"),
     "mcp_inventory": ("tools.ops", "mcp_inventory"),
+    "mcp_process_heartbeat": ("tools.ops", "mcp_process_heartbeat"),
+    "mcp_process_janitor": ("tools.ops", "mcp_process_janitor"),
     "patch_safety_check": ("tools.ops", "patch_safety_check"),
     "policy_profile": ("tools.ops", "policy_profile"),
     "router_quota_status": ("tools.ops", "router_quota_status"),
@@ -152,6 +155,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "git_archaeologist": ("tools.intel", "git_archaeologist"),
     "feature_flag_auditor": ("tools.intel", "feature_flag_auditor"),
 }
+_EXPORTS = {**_TOOLS_EXPORTS, **_EXPORTS}
 
 __all__ = sorted(_EXPORTS)
 

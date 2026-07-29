@@ -4,12 +4,14 @@ from __future__ import annotations
 import json
 import os
 import base64
+import hashlib
 import re
 import shlex
 import shutil
 import sqlite3
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from contextlib import nullcontext
@@ -35,6 +37,7 @@ LEDGER_FILE = ".harness_run_ledger.jsonl"
 INSTALL_MANIFEST_FILE = "harness.install.json"
 HARNESS_SERVER_FILE = Path(__file__).resolve().parents[1] / "mcp_server.py"
 HARNESS_ROOT = Path(__file__).resolve().parents[1]
+MCP_PROCESS_DIR_NAME = "mcp_processes"
 
 POLICY_PROFILES: dict[str, dict[str, Any]] = {
     "off": {"mode": "safe", "max_iterations": 0, "final_prod_gate": False, "llm": "blocked", "auto_llm": False},
@@ -126,6 +129,46 @@ def _read_json_safe(path: Path) -> dict[str, Any]:
         return {}
 
 
+def _env_bytes(name: str, default: int, *, min_value: int, max_value: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)) or str(default))
+    except (TypeError, ValueError):
+        value = default
+    return max(min_value, min(value, max_value))
+
+
+def _compact_jsonl_tail(path: Path, *, locked: bool = False) -> bool:
+    max_bytes = _env_bytes("HARNESS_RUNTIME_LOG_MAX_BYTES", 10_000_000, min_value=1_000_000, max_value=200_000_000)
+    keep_bytes = _env_bytes("HARNESS_RUNTIME_LOG_KEEP_BYTES", 5_000_000, min_value=500_000, max_value=max_bytes)
+    try:
+        if not path.exists() or path.stat().st_size <= max_bytes:
+            return False
+        lock_ctx = nullcontext() if locked else _lesson_file_lock(path)
+        with lock_ctx:
+            size = path.stat().st_size
+            if size <= max_bytes:
+                return False
+            with path.open("rb") as f:
+                if size > keep_bytes:
+                    f.seek(-keep_bytes, os.SEEK_END)
+                tail = f.read(keep_bytes)
+            first_newline = tail.find(b"\n")
+            if first_newline >= 0:
+                tail = tail[first_newline + 1:]
+            marker = {
+                "ts": time.time(),
+                "tool": "runtime_retention",
+                "event": "jsonl_tail_compacted",
+                "original_bytes": size,
+                "kept_bytes": len(tail),
+            }
+            path.write_bytes((json.dumps(marker, ensure_ascii=False) + "\n").encode("utf-8") + tail)
+            return True
+    except OSError:
+        return False
+    return False
+
+
 def _estimate_tokens(text: str) -> int:
     if not text:
         return 0
@@ -151,6 +194,7 @@ def _file_budget(path: Path, label: str, category: str) -> dict[str, Any]:
         "lines": line_count,
         "bytes": byte_count,
         "estimated_tokens": _estimate_tokens(text),
+        "content_hash": hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16] if text else "",
     }
 
 
@@ -227,6 +271,7 @@ def append_run_ledger(entry: dict[str, Any]) -> None:
                     os.fsync(f.fileno())
                 except OSError:
                     pass
+            _compact_jsonl_tail(path, locked=True)
     except OSError:
         pass
 
@@ -724,6 +769,61 @@ def _compare_path_text(value: str | Path) -> str:
     return text.lower() if os.name == "nt" else text
 
 
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _env_int(name: str, default: int, *, min_value: int = 0, max_value: int | None = None) -> int:
+    value = _safe_int(os.getenv(name), default)
+    value = max(min_value, value)
+    if max_value is not None:
+        value = min(value, max_value)
+    return value
+
+
+def _env_float(name: str, default: float, *, min_value: float = 0.0, max_value: float | None = None) -> float:
+    value = _safe_float(os.getenv(name), default)
+    value = max(min_value, value)
+    if max_value is not None:
+        value = min(value, max_value)
+    return value
+
+
+def _parse_process_ts(value: Any) -> float:
+    text = str(value or "").strip()
+    if not text:
+        return 0.0
+    match = re.search(r"/Date\((\d+)", text)
+    if match:
+        return int(match.group(1)) / 1000.0
+    match = re.search(r"(\d{14})\.", text)
+    if match:
+        try:
+            return time.mktime(time.strptime(match.group(1), "%Y%m%d%H%M%S"))
+        except (OverflowError, ValueError):
+            return 0.0
+    iso_text = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        return datetime.fromisoformat(iso_text).timestamp()
+    except (TypeError, ValueError, OverflowError):
+        pass
+    try:
+        return time.mktime(time.strptime(text[:19], "%Y-%m-%d %H:%M:%S"))
+    except (OverflowError, ValueError):
+        pass
+    return 0.0
+
+
 def _classify_mcp_process(pid: Any, name: Any, command_line: str, executable: str = "", cwd: str = "") -> dict[str, Any]:
     expected_path = HARNESS_SERVER_FILE.resolve()
     normalized = command_line.replace("\\", "/").lower()
@@ -753,7 +853,7 @@ def _classify_mcp_process(pid: Any, name: Any, command_line: str, executable: st
     ambiguous = has_mcp_server and not current_repo and not scratch
     ambiguous_reason = "relative_path_unknown_cwd" if ambiguous and relative_mcp and not cwd_text else ("unknown_mcp_server_path" if ambiguous else "")
     return {
-        "pid": pid,
+        "pid": _safe_int(pid),
         "name": name,
         "scratch": scratch,
         "current_repo": current_repo,
@@ -764,6 +864,127 @@ def _classify_mcp_process(pid: Any, name: Any, command_line: str, executable: st
     }
 
 
+def _live_pid_set() -> set[int]:
+    if os.name == "nt":
+        rc, out, _err = _run_cmd_safe(
+            ["powershell", "-NoProfile", "-Command", "Get-Process | Select-Object -ExpandProperty Id"],
+            cwd=str(HARNESS_ROOT),
+            timeout=8,
+        )
+        if rc != 0:
+            return set()
+        return {_safe_int(line) for line in out.splitlines() if _safe_int(line)}
+    pids: set[int] = set()
+    proc = Path("/proc")
+    if proc.exists():
+        for path in proc.iterdir():
+            if path.name.isdigit():
+                pids.add(int(path.name))
+        return pids
+    rc, out, _err = _run_cmd_safe(["ps", "-eo", "pid="], cwd=str(HARNESS_ROOT), timeout=8)
+    if rc != 0:
+        return set()
+    return {_safe_int(line) for line in out.splitlines() if _safe_int(line)}
+
+
+def _mcp_process_dir() -> Path:
+    try:
+        return Path.home() / ".agent-harness" / MCP_PROCESS_DIR_NAME
+    except RuntimeError:
+        return HARNESS_ROOT / ".harness_cache" / MCP_PROCESS_DIR_NAME
+
+
+def _mcp_heartbeat_file(pid: int | None = None) -> Path:
+    return _mcp_process_dir() / f"{pid or os.getpid()}.json"
+
+
+def _harness_runtime_mtime() -> float:
+    """Latest mtime for files an already-running MCP process may have imported."""
+    candidates = [
+        HARNESS_SERVER_FILE,
+        HARNESS_ROOT / "support_tools.py",
+        HARNESS_ROOT / "runtime_flags.py",
+        HARNESS_ROOT / "config.py",
+    ]
+    tools_dir = HARNESS_ROOT / "tools"
+    try:
+        candidates.extend(path for path in tools_dir.glob("*.py") if path.is_file())
+    except OSError:
+        pass
+    latest = 0.0
+    for path in candidates:
+        try:
+            latest = max(latest, path.stat().st_mtime)
+        except OSError:
+            continue
+    return latest
+
+
+def mcp_process_heartbeat(root: str | os.PathLike[str] | None = None) -> dict[str, Any]:
+    """Write a tiny per-process heartbeat so stale MCP processes are identifiable."""
+    workspace = Path(root).expanduser().resolve() if root is not None else _root()
+    payload = {
+        "pid": os.getpid(),
+        "ppid": os.getppid(),
+        "server_file": str(HARNESS_SERVER_FILE.resolve()),
+        "workspace": str(workspace),
+        "heartbeat_ts": time.time(),
+        "started_marker": os.getenv("HARNESS_MCP_STARTED_MARKER", ""),
+        "schema": "agent-harness.mcp-process-heartbeat.v1",
+    }
+    try:
+        process_dir = _mcp_process_dir()
+        process_dir.mkdir(parents=True, exist_ok=True)
+        path = _mcp_heartbeat_file()
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        tmp.replace(path)
+        return {"status": "completed", "heartbeat_file": _display_path(str(path)), "pid": os.getpid()}
+    except OSError as exc:
+        return {"status": "degraded", "error": f"{type(exc).__name__}: {exc}", "pid": os.getpid()}
+
+
+def _read_mcp_heartbeats(live_pids: set[int] | None = None) -> dict[int, dict[str, Any]]:
+    live_pids = live_pids or set()
+    heartbeats: dict[int, dict[str, Any]] = {}
+    try:
+        process_dir = _mcp_process_dir()
+        process_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return heartbeats
+    for path in process_dir.glob("*.json"):
+        pid = _safe_int(path.stem)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        if not isinstance(data, dict) or not pid:
+            continue
+        if live_pids and pid not in live_pids:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            continue
+        heartbeats[pid] = data
+    return heartbeats
+
+
+def _terminate_pid_tree(pid: int) -> tuple[bool, str]:
+    if pid <= 0 or pid == os.getpid():
+        return False, "refuse_current_or_invalid_pid"
+    if os.name == "nt":
+        rc, out, err = _run_cmd_safe(["taskkill", "/PID", str(pid), "/T", "/F"], cwd=str(HARNESS_ROOT), timeout=8)
+        return rc == 0, (out or err).strip()[:500]
+    try:
+        os.kill(pid, 15)
+        return True, "SIGTERM sent"
+    except ProcessLookupError:
+        return True, "already exited"
+    except OSError as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+
+
 def _runtime_mcp_processes() -> dict[str, Any]:
     processes: list[dict[str, Any]] = []
     if os.name == "nt":
@@ -772,7 +993,7 @@ def _runtime_mcp_processes() -> dict[str, Any]:
             "Get-CimInstance Win32_Process | "
             "Where-Object { ($_.Name -in @('python.exe','pythonw.exe','cmd.exe','node.exe')) -and "
             "$_.CommandLine -and ($_.CommandLine -like \"*$needle*\") } | "
-            "Select-Object ProcessId,Name,CommandLine,ExecutablePath | ConvertTo-Json -Compress"
+            "Select-Object ProcessId,ParentProcessId,Name,CommandLine,ExecutablePath,CreationDate | ConvertTo-Json -Compress"
         )
         rc, out, err = _run_cmd_safe(["powershell", "-NoProfile", "-Command", ps], cwd=str(HARNESS_ROOT), timeout=8)
         if rc != 0:
@@ -792,35 +1013,301 @@ def _runtime_mcp_processes() -> dict[str, Any]:
                     str(row.get("CommandLine") or ""),
                     str(row.get("ExecutablePath") or ""),
                 ))
+                processes[-1]["parent_pid"] = _safe_int(row.get("ParentProcessId"))
+                processes[-1]["created_ts"] = _parse_process_ts(row.get("CreationDate"))
     else:
-        rc, out, err = _run_cmd_safe(["ps", "-eo", "pid=,comm=,args="], cwd=str(HARNESS_ROOT), timeout=8)
+        rc, out, err = _run_cmd_safe(["ps", "-eo", "pid=,etimes=,comm=,args="], cwd=str(HARNESS_ROOT), timeout=8)
         if rc != 0:
             return {"status": "error", "error": err or out, "processes": []}
         for line in out.splitlines():
             if "mcp_server.py" not in line:
                 continue
-            parts = line.strip().split(None, 2)
-            if len(parts) < 3:
+            parts = line.strip().split(None, 3)
+            if len(parts) < 4:
                 continue
             cwd = ""
             try:
                 cwd = os.readlink(f"/proc/{int(parts[0])}/cwd")
             except (OSError, ValueError, TypeError):
                 cwd = ""
-            processes.append(_classify_mcp_process(parts[0], parts[1], parts[2], cwd=cwd))
+            processes.append(_classify_mcp_process(parts[0], parts[2], parts[3], cwd=cwd))
+            try:
+                stat = Path(f"/proc/{int(parts[0])}/stat").read_text(encoding="utf-8", errors="replace")
+                ppid = stat.split()[3]
+            except (OSError, ValueError, IndexError):
+                ppid = ""
+            processes[-1]["parent_pid"] = _safe_int(ppid)
+            etimes = _safe_float(parts[1], 0.0)
+            processes[-1]["created_ts"] = max(0.0, time.time() - etimes) if etimes else 0.0
+    live_process_pids = {_safe_int(item.get("pid")) for item in processes if _safe_int(item.get("pid"))}
+    heartbeats = _read_mcp_heartbeats(live_process_pids)
+    expected_server = _compare_path_text(HARNESS_SERVER_FILE.resolve())
+    target_workspace = _compare_path_text(_root())
+    now = time.time()
+    served_workspace_counts: dict[str, int] = {}
+    for item in processes:
+        pid = _safe_int(item.get("pid"))
+        heartbeat = heartbeats.get(pid) or {}
+        hb_server = _compare_path_text(heartbeat.get("server_file") or "")
+        valid_hb = bool(
+            heartbeat
+            and hb_server == expected_server
+            and _safe_int(heartbeat.get("pid"), pid) == pid
+        )
+        hb_workspace = _compare_path_text(heartbeat.get("workspace") or "") if valid_hb else ""
+        if hb_workspace:
+            served_workspace_counts[hb_workspace] = served_workspace_counts.get(hb_workspace, 0) + 1
+        hb_ts = _safe_float(heartbeat.get("heartbeat_ts"), 0.0)
+        hb_age = max(0.0, now - hb_ts) if hb_ts else None
+        item["heartbeat_present"] = bool(heartbeat)
+        item["heartbeat_valid"] = valid_hb
+        item["heartbeat_workspace"] = _display_path(str(heartbeat.get("workspace") or "")) if heartbeat.get("workspace") else ""
+        item["heartbeat_same_workspace"] = bool(valid_hb and hb_workspace == target_workspace)
+        item["heartbeat_age_seconds"] = round(hb_age, 1) if hb_age is not None else None
+    served_current_workspace_count = sum(1 for item in processes if item.get("heartbeat_same_workspace"))
     return {
         "status": "completed",
         "process_count": len(processes),
         "scratch_process_count": sum(1 for item in processes if item.get("scratch")),
         "current_repo_process_count": sum(1 for item in processes if item.get("current_repo")),
+        "served_workspace_process_count": sum(served_workspace_counts.values()),
+        "served_current_workspace_process_count": served_current_workspace_count,
         "ambiguous_process_count": sum(1 for item in processes if item.get("ambiguous")),
         "unresolved_relative_process_count": sum(1 for item in processes if item.get("ambiguous_reason") == "relative_path_unknown_cwd"),
         "processes": processes,
         "note": (
-            "Multiple current-repo MCP processes can be normal when several agent sessions are open. "
+            "current_repo_process_count is the harness server install path; served_current_workspace_process_count is the repo/session actually served by heartbeat. "
+            "Multiple MCP processes can be normal when several agent sessions are open. "
             "Scratch or ambiguous mcp_server.py processes are stale/suspicious and should be stopped/quarantined."
         ),
     }
+
+
+def _mcp_janitor_plan(
+    runtime: dict[str, Any],
+    *,
+    max_per_repo: int,
+    stale_seconds: float,
+    no_heartbeat_seconds: float,
+    parent_dead_seconds: float,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    max_per_repo = max(1, min(int(max_per_repo), 24))
+    stale_seconds = max(30.0, min(float(stale_seconds), 7200.0))
+    no_heartbeat_seconds = max(30.0, min(float(no_heartbeat_seconds), 7200.0))
+    parent_dead_seconds = max(5.0, min(float(parent_dead_seconds), 1800.0))
+
+    now = time.time()
+    live_pids = _live_pid_set()
+    heartbeats = _read_mcp_heartbeats(live_pids)
+    processes = [item for item in runtime.get("processes", []) if isinstance(item, dict)]
+    current_pid = os.getpid()
+    target_workspace = _compare_path_text(_root())
+    expected_server = _compare_path_text(HARNESS_SERVER_FILE.resolve())
+    runtime_mtime = _harness_runtime_mtime()
+    current_repo_count = sum(1 for item in processes if item.get("current_repo"))
+    foreign_workspace_stale_seconds = max(stale_seconds * 4, 1800.0)
+    workspace_counts: dict[str, int] = {}
+    unknown_workspace_count = 0
+    hydrated: list[tuple[dict[str, Any], dict[str, Any], bool, str]] = []
+    for item in processes:
+        pid = _safe_int(item.get("pid"))
+        heartbeat = heartbeats.get(pid) or {}
+        hb_server = _compare_path_text(heartbeat.get("server_file") or "")
+        valid_hb = bool(
+            heartbeat
+            and hb_server == expected_server
+            and _safe_int(heartbeat.get("pid"), pid) == pid
+        )
+        hb_workspace = _compare_path_text(heartbeat.get("workspace") or "") if valid_hb else ""
+        if valid_hb and hb_workspace:
+            workspace_counts[hb_workspace] = workspace_counts.get(hb_workspace, 0) + 1
+        elif item.get("current_repo"):
+            unknown_workspace_count += 1
+        hydrated.append((item, heartbeat, valid_hb, hb_workspace))
+
+    candidates: list[dict[str, Any]] = []
+    observed: list[dict[str, Any]] = []
+    for item, heartbeat, valid_hb, hb_workspace in hydrated:
+        pid = _safe_int(item.get("pid"))
+        if not pid:
+            continue
+        created_ts = _safe_float(item.get("created_ts"), 0.0)
+        age = max(0.0, now - created_ts) if created_ts else 0.0
+        parent_pid = _safe_int(item.get("parent_pid"))
+        parent_dead = bool(parent_pid and live_pids and parent_pid not in live_pids)
+        hb_ts = _safe_float(heartbeat.get("heartbeat_ts"), 0.0)
+        hb_age = max(0.0, now - hb_ts) if hb_ts else None
+        same_workspace = bool(valid_hb and hb_workspace == target_workspace)
+        workspace_process_count = workspace_counts.get(hb_workspace, 0) if valid_hb and hb_workspace else 0
+        reasons: list[str] = []
+        if pid == current_pid:
+            observed.append({**item, "janitor": "current_process", "heartbeat_age_seconds": hb_age})
+            continue
+        if item.get("scratch") and age >= parent_dead_seconds:
+            reasons.append("legacy_antigravity_scratch_process")
+        proven_parent_dead_owner = bool(
+            item.get("scratch")
+            or same_workspace
+            or (item.get("current_repo") and valid_hb and hb_workspace)
+        )
+        if parent_dead and age >= parent_dead_seconds and proven_parent_dead_owner:
+            reasons.append("parent_process_dead")
+        if (
+            same_workspace
+            and hb_age is not None
+            and hb_age >= stale_seconds
+            and workspace_process_count > max_per_repo
+        ):
+            reasons.append("heartbeat_stale_over_workspace_cap")
+        if (
+            same_workspace
+            and item.get("current_repo")
+            and hb_age is not None
+            and hb_age >= stale_seconds
+            and runtime_mtime
+            and created_ts
+            and created_ts < runtime_mtime
+        ):
+            reasons.append("outdated_stale_mcp_process")
+        if (
+            item.get("current_repo")
+            and not valid_hb
+            and unknown_workspace_count > max_per_repo
+            and age >= no_heartbeat_seconds
+        ):
+            reasons.append("no_heartbeat_over_unknown_process_cap")
+        if (
+            item.get("current_repo")
+            and valid_hb
+            and hb_workspace
+            and not same_workspace
+            and hb_age is not None
+            and hb_age >= foreign_workspace_stale_seconds
+            and current_repo_count > max_per_repo
+        ):
+            reasons.append("foreign_workspace_heartbeat_stale_over_harness_cap")
+        plan_item = {
+            **item,
+            "age_seconds": round(age, 1) if age else None,
+            "parent_dead": parent_dead,
+            "heartbeat_present": bool(heartbeat),
+            "heartbeat_valid": valid_hb,
+            "heartbeat_same_workspace": same_workspace,
+            "heartbeat_workspace": _display_path(str(heartbeat.get("workspace") or "")) if heartbeat.get("workspace") else "",
+            "workspace_process_count": workspace_process_count or None,
+            "heartbeat_age_seconds": round(hb_age, 1) if hb_age is not None else None,
+            "janitor_reasons": reasons,
+        }
+        observed.append(plan_item)
+        if reasons:
+            candidates.append(plan_item)
+    hard_candidates = [
+        item for item in candidates
+        if any(reason in item.get("janitor_reasons", []) for reason in ("legacy_antigravity_scratch_process", "parent_process_dead", "outdated_stale_mcp_process"))
+    ]
+    hard_same_workspace = sum(1 for item in hard_candidates if item.get("heartbeat_same_workspace"))
+    hard_unknown_workspace = sum(1 for item in hard_candidates if not item.get("heartbeat_valid") and item.get("current_repo"))
+    workspace_over_cap = max(0, workspace_counts.get(target_workspace, 0) - hard_same_workspace - max_per_repo)
+    unknown_over_cap = max(0, unknown_workspace_count - hard_unknown_workspace - max_per_repo)
+    stale_hb_candidates = [
+        item for item in candidates
+        if "heartbeat_stale_over_workspace_cap" in item.get("janitor_reasons", [])
+        and item not in hard_candidates
+    ]
+    stale_hb_candidates.sort(key=lambda item: _safe_float(item.get("heartbeat_age_seconds"), 0.0), reverse=True)
+    no_hb_candidates = [
+        item for item in candidates
+        if "no_heartbeat_over_unknown_process_cap" in item.get("janitor_reasons", [])
+        and item not in hard_candidates
+    ]
+    no_hb_candidates.sort(key=lambda item: _safe_float(item.get("created_ts"), 0.0))
+    foreign_stale_candidates = [
+        item for item in candidates
+        if "foreign_workspace_heartbeat_stale_over_harness_cap" in item.get("janitor_reasons", [])
+        and item not in hard_candidates
+    ]
+    foreign_stale_candidates.sort(key=lambda item: _safe_float(item.get("heartbeat_age_seconds"), 0.0), reverse=True)
+    hard_current_repo = sum(1 for item in hard_candidates if item.get("current_repo"))
+    foreign_over_cap = max(0, current_repo_count - hard_current_repo - max_per_repo)
+    selected = (
+        hard_candidates
+        + stale_hb_candidates[:workspace_over_cap]
+        + no_hb_candidates[:unknown_over_cap]
+        + foreign_stale_candidates[:foreign_over_cap]
+    )
+    return selected, observed
+
+
+def mcp_process_janitor(
+    dry_run: bool = True,
+    root: str | os.PathLike[str] | None = None,
+    max_per_repo: int | None = None,
+    stale_seconds: float | None = None,
+    no_heartbeat_seconds: float | None = None,
+    parent_dead_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Detect and optionally stop stale duplicate mcp_server.py processes."""
+    workspace_token = workspace_scope(Path(root).expanduser().resolve()) if root is not None else nullcontext()
+    with workspace_token:
+        mcp_process_heartbeat(root=root)
+        runtime = _runtime_mcp_processes()
+        if runtime.get("status") != "completed":
+            return {"status": "degraded", "error": runtime.get("error"), "runtime": runtime, "killed": []}
+        max_count = max_per_repo if max_per_repo is not None else _env_int("HARNESS_MCP_MAX_PROCESSES_PER_REPO", 3, min_value=1, max_value=24)
+        stale = stale_seconds if stale_seconds is not None else _env_float("HARNESS_MCP_PROCESS_STALE_SECONDS", 300.0, min_value=30.0, max_value=7200.0)
+        no_hb = no_heartbeat_seconds if no_heartbeat_seconds is not None else _env_float("HARNESS_MCP_NO_HEARTBEAT_SECONDS", 180.0, min_value=30.0, max_value=7200.0)
+        parent_dead = parent_dead_seconds if parent_dead_seconds is not None else _env_float("HARNESS_MCP_PARENT_DEAD_SECONDS", 30.0, min_value=5.0, max_value=1800.0)
+        max_count = max(1, min(int(max_count), 24))
+        stale = max(30.0, min(float(stale), 7200.0))
+        no_hb = max(30.0, min(float(no_hb), 7200.0))
+        parent_dead = max(5.0, min(float(parent_dead), 1800.0))
+        candidates, observed = _mcp_janitor_plan(
+            runtime,
+            max_per_repo=int(max_count),
+            stale_seconds=float(stale),
+            no_heartbeat_seconds=float(no_hb),
+            parent_dead_seconds=float(parent_dead),
+        )
+        killed: list[dict[str, Any]] = []
+        for item in candidates:
+            pid = _safe_int(item.get("pid"))
+            if dry_run:
+                killed.append({"pid": pid, "dry_run": True, "reasons": item.get("janitor_reasons", [])})
+                continue
+            ok, detail = _terminate_pid_tree(pid)
+            killed.append({
+                "pid": pid,
+                "ok": ok,
+                "detail": detail,
+                "reasons": item.get("janitor_reasons", []),
+            })
+            if ok:
+                try:
+                    _mcp_heartbeat_file(pid).unlink()
+                except OSError:
+                    pass
+        return {
+            "status": "completed",
+            "dry_run": dry_run,
+            "config": {
+                "max_per_repo": int(max_count),
+                "stale_seconds": float(stale),
+                "no_heartbeat_seconds": float(no_hb),
+                "parent_dead_seconds": float(parent_dead),
+            },
+            "candidate_count": len(candidates),
+            "killed": killed,
+            "runtime": {
+                **runtime,
+                "processes": observed,
+                "served_workspace_process_count": sum(1 for item in observed if item.get("heartbeat_valid")),
+                "served_current_workspace_process_count": sum(1 for item in observed if item.get("heartbeat_same_workspace")),
+                "outdated_stale_process_count": sum(
+                    1 for item in observed
+                    if "outdated_stale_mcp_process" in item.get("janitor_reasons", [])
+                ),
+            },
+        }
 
 
 def _antigravity_runtime_record() -> dict[str, Any]:
@@ -1263,7 +1750,7 @@ def _scan_skill_budgets(root: Path, label: str, limit: int = 200) -> list[dict[s
 
 def _mcp_tool_count() -> int:
     text = _read_text_safe(HARNESS_SERVER_FILE, max_bytes=3_000_000)
-    return len(set(re.findall(r'name="([A-Za-z0-9_ -]+)"', text)))
+    return len(set(re.findall(r'name="([A-Za-z0-9_]+)"', text)))
 
 
 def _auto_watch_status() -> dict[str, Any]:
@@ -1372,10 +1859,26 @@ async def context_budget(include_home: bool = True, verbose: bool = False) -> di
     mcp_tools = _mcp_tool_count()
     mcp_tool_tokens = mcp_tools * 500
     existing_files = [item for item in files if item["exists"]]
-    component_tokens = sum(int(item["estimated_tokens"]) for item in existing_files)
+    seen_hashes: dict[tuple[str, str], str] = {}
+    unique_files: list[dict[str, Any]] = []
+    duplicate_static_files: list[dict[str, Any]] = []
+    for item in existing_files:
+        content_hash = str(item.get("content_hash") or "")
+        dedupe_key = (str(item.get("category") or ""), content_hash)
+        if content_hash and dedupe_key in seen_hashes:
+            duplicate_static_files.append({
+                "label": item["label"],
+                "duplicate_of": seen_hashes[dedupe_key],
+                "estimated_tokens": item["estimated_tokens"],
+            })
+            continue
+        if content_hash:
+            seen_hashes[dedupe_key] = str(item["label"])
+        unique_files.append(item)
+    component_tokens = sum(int(item["estimated_tokens"]) for item in unique_files)
     total_tokens = component_tokens + mcp_tool_tokens
     heavy_files = sorted(
-        [item for item in existing_files if int(item["estimated_tokens"]) > 2_000 or int(item["lines"]) > 250],
+        [item for item in unique_files if int(item["estimated_tokens"]) > 2_000 or int(item["lines"]) > 250],
         key=lambda item: int(item["estimated_tokens"]),
         reverse=True,
     )[:20]
@@ -1384,6 +1887,8 @@ async def context_budget(include_home: bool = True, verbose: bool = False) -> di
         issues.append("MCP tool schema overhead is high; prefer static bundled tools over adding more MCP servers.")
     for item in heavy_files[:5]:
         issues.append(f"{item['label']} is heavy (~{item['estimated_tokens']} tokens, {item['lines']} lines).")
+    if duplicate_static_files:
+        issues.append(f"Deduped {len(duplicate_static_files)} duplicate static context file(s) by content hash.")
     profile = _feature_snapshot()
     status_bits = {
         "profile": profile,
@@ -1409,6 +1914,8 @@ async def context_budget(include_home: bool = True, verbose: bool = False) -> di
             "mcp_tool_count": mcp_tools,
             "mcp_tool_estimated_tokens": mcp_tool_tokens,
             "files_counted": len(existing_files),
+            "unique_files_counted": len(unique_files),
+            "duplicate_files_deduped": len(duplicate_static_files),
             "issues_count": len(issues),
         },
         "breakdown": {
@@ -1421,13 +1928,14 @@ async def context_budget(include_home: bool = True, verbose: bool = False) -> di
         "note": "Estimates are approximate: prose words*1.3, code chars/4, MCP tool schemas ~500 tokens/tool.",
     }
     by_category: dict[str, dict[str, int]] = payload["breakdown"]["by_category"]
-    for item in existing_files:
+    for item in unique_files:
         cat = str(item["category"])
         bucket = by_category.setdefault(cat, {"files": 0, "estimated_tokens": 0})
         bucket["files"] += 1
         bucket["estimated_tokens"] += int(item["estimated_tokens"])
     if verbose:
         payload["files"] = existing_files
+        payload["duplicate_static_files"] = duplicate_static_files
     return payload
 
 
@@ -1436,6 +1944,7 @@ async def harness_doctor() -> dict[str, Any]:
     rc, head, git_err = _run_cmd_safe(["git", "rev-parse", "--short", "HEAD"], cwd=str(_root()))
     adapters = await agent_adapters()
     parity = await adapter_parity_doctor()
+    janitor = mcp_process_janitor(dry_run=True)
     checks = {
         "workspace": _display_path(str(_root())),
         "git": {"ok": rc == 0, "head": head.strip(), "error": git_err},
@@ -1447,6 +1956,15 @@ async def harness_doctor() -> dict[str, Any]:
         "adapter_parity": parity["summary"],
         "runtime_profile": _feature_snapshot(),
         "auto_watch": _auto_watch_status(),
+        "mcp_process_janitor": {
+            "candidate_count": janitor.get("candidate_count"),
+            "runtime_process_count": (janitor.get("runtime") or {}).get("process_count") if isinstance(janitor.get("runtime"), dict) else None,
+            "current_repo_process_count": (janitor.get("runtime") or {}).get("current_repo_process_count") if isinstance(janitor.get("runtime"), dict) else None,
+            "served_current_workspace_process_count": (janitor.get("runtime") or {}).get("served_current_workspace_process_count") if isinstance(janitor.get("runtime"), dict) else None,
+            "outdated_stale_process_count": (janitor.get("runtime") or {}).get("outdated_stale_process_count") if isinstance(janitor.get("runtime"), dict) else None,
+            "dry_run": True,
+            "config": janitor.get("config"),
+        },
         "orchestrator_recent": _read_orchestrator(3),
     }
     problems = []
@@ -1458,6 +1976,8 @@ async def harness_doctor() -> dict[str, Any]:
         problems.append("no agent CLI adapter detected; goal_runner needs HARNESS_GOAL_AGENT_CMD or claude/gemini/codex")
     if not parity.get("ready"):
         problems.append("one or more agent adapters have stale/missing rules or MCP config")
+    if int((checks.get("mcp_process_janitor") or {}).get("candidate_count") or 0) > 0:
+        problems.append("stale duplicate MCP process candidates detected; auto janitor should clean them on MCP startup/call")
     return {"status": "completed", "ready": not problems, "checks": checks, "problems": problems}
 
 

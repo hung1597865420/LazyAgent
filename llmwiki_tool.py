@@ -21,12 +21,14 @@ MAX_SEED_DOCS = 80
 MAX_SEED_DOC_BYTES = 500_000
 MAX_SEED_TOTAL_BYTES = 5_000_000
 SENSITIVE_DOC_PATTERNS = (
+    # pragma: allowlist secret - scanner denylist literals, not credentials.
     "-----BEGIN PRIVATE KEY-----",
     "ROUTER_API_KEY=",
     "OPENAI_API_KEY=",
     "ANTHROPIC_API_KEY=",
     "GITHUB_TOKEN=",
     "Authorization: Bearer ",
+    # pragma: allowlist secret - scanner denylist literal, not a credential.
     "password=",
 )
 SENSITIVE_DOC_RE = re.compile(

@@ -34,6 +34,42 @@ def _redact(value: Any) -> Any:
     return value
 
 
+def _env_bytes(name: str, default: int, *, min_value: int, max_value: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)) or str(default))
+    except (TypeError, ValueError):
+        value = default
+    return max(min_value, min(value, max_value))
+
+
+def _compact_jsonl_tail(path: Path) -> None:
+    max_bytes = _env_bytes("HARNESS_RUNTIME_LOG_MAX_BYTES", 10_000_000, min_value=1_000_000, max_value=200_000_000)
+    keep_bytes = _env_bytes("HARNESS_RUNTIME_LOG_KEEP_BYTES", 5_000_000, min_value=500_000, max_value=max_bytes)
+    try:
+        if not path.exists() or path.stat().st_size <= max_bytes:
+            return
+        size = path.stat().st_size
+        if size <= max_bytes:
+            return
+        with path.open("rb") as f:
+            if size > keep_bytes:
+                f.seek(-keep_bytes, os.SEEK_END)
+            tail = f.read(keep_bytes)
+        first_newline = tail.find(b"\n")
+        if first_newline >= 0:
+            tail = tail[first_newline + 1:]
+        marker = {
+            "ts": time.time(),
+            "tool": "runtime_retention",
+            "event": "jsonl_tail_compacted",
+            "original_bytes": size,
+            "kept_bytes": len(tail),
+        }
+        path.write_bytes((json.dumps(marker, ensure_ascii=False) + "\n").encode("utf-8") + tail)
+    except OSError:
+        return
+
+
 def _append(entry: dict[str, Any]) -> None:
     path = _root() / ORCH_FILE
     payload = {"ts": time.time(), **_redact(entry)}
@@ -48,6 +84,9 @@ def _append(entry: dict[str, Any]) -> None:
                     os.fsync(f.fileno())
                 except OSError:
                     pass
+            # Keep append + retention under the same lock so concurrent MCP
+            # sessions cannot compact away each other's just-written event.
+            _compact_jsonl_tail(path)
     except OSError:
         pass
 

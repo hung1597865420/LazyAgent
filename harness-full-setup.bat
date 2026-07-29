@@ -3,13 +3,8 @@ setlocal EnableExtensions
 set "HARNESS_FULL_SETUP_BAT=%~f0"
 set "HARNESS_FULL_SETUP_ROOT=%~dp0"
 set "HARNESS_FULL_SETUP_MARKER=###HARNESS_FULL_SETUP_PS_PAYLOAD###"
-set "HARNESS_FULL_SETUP_PS1=%TEMP%\harness-full-setup-%RANDOM%-%RANDOM%.ps1"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=[IO.File]::ReadAllText($env:HARNESS_FULL_SETUP_BAT); $i=$s.LastIndexOf($env:HARNESS_FULL_SETUP_MARKER); if($i -lt 0){Write-Error 'PowerShell payload missing'; exit 2}; [IO.File]::WriteAllText($env:HARNESS_FULL_SETUP_PS1, $s.Substring($i), (New-Object System.Text.UTF8Encoding($false)))"
-if errorlevel 1 exit /b %ERRORLEVEL%
-powershell -NoProfile -ExecutionPolicy Bypass -File "%HARNESS_FULL_SETUP_PS1%" %*
-set "HARNESS_FULL_SETUP_EXIT=%ERRORLEVEL%"
-del "%HARNESS_FULL_SETUP_PS1%" >nul 2>nul
-exit /b %HARNESS_FULL_SETUP_EXIT%
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=[IO.File]::ReadAllText($env:HARNESS_FULL_SETUP_BAT); $i=$s.LastIndexOf($env:HARNESS_FULL_SETUP_MARKER); if($i -lt 0){Write-Error 'PowerShell payload missing'; exit 2}; & ([scriptblock]::Create($s.Substring($i))) @args" %*
+exit /b %ERRORLEVEL%
 
 ###HARNESS_FULL_SETUP_PS_PAYLOAD###
 $Argv = @($args | ForEach-Object { [string]$_ })
@@ -364,5 +359,5 @@ if ($Profile -eq 'off') {
     Write-Host "Inspect/tune active features with: harness-toggle.bat status"
 }
 Write-Host 'Restart Claude/Gemini/Codex/IDE sessions so they reload MCP config and memory rules.'
-Write-Host 'MCP-only/static tools installed: install_manifest, adapter_parity_doctor, mcp_inventory, context_budget, graph_minimal_context, review_context_graph, graph_health, session_heartbeat/claim_files/conflict_check coordination, integration_router, workflow_router (BA/market research/UI-UX advisor), bug_repro_guard, ui_skill_router, hallmark_bridge, speckit_bridge, office_bridge, scope_creep_detector.'
+Write-Host 'MCP-only/static tools installed: install_manifest, adapter_parity_doctor, mcp_inventory, mcp_process_janitor, context_budget, graph_minimal_context, review_context_graph, graph_health, session_heartbeat/claim_files/conflict_check coordination, integration_router, workflow_router (BA/market research/UI-UX advisor), bug_repro_guard, ui_skill_router, hallmark_bridge, speckit_bridge, office_bridge, scope_creep_detector.'
 Write-Host 'Future maintenance: when a runtime feature changes, update harness-toggle.bat and harness-full-setup.bat together.'

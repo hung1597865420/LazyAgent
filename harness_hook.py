@@ -19,6 +19,8 @@ from tools.workspace_context import workspace_scope
 
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 _WORKSPACE_ENV_LOCK = threading.RLock()
+MAX_HOOK_STDIN_BYTES = 1_000_000
+HOOK_STDIN_TIMEOUT_SECONDS = 1.0
 
 
 def _clean_text(value: object) -> str:
@@ -34,9 +36,30 @@ def _configure_stdout() -> None:
 
 
 def _payload() -> dict:
+    holder: dict[str, object] = {"text": ""}
+
+    def _read_stdin() -> None:
+        try:
+            if hasattr(sys.stdin, "buffer"):
+                raw = sys.stdin.buffer.read(MAX_HOOK_STDIN_BYTES + 1)
+                if len(raw) > MAX_HOOK_STDIN_BYTES:
+                    holder["text"] = ""
+                    return
+                holder["text"] = raw.decode("utf-8", errors="replace")
+            else:
+                text = sys.stdin.read(MAX_HOOK_STDIN_BYTES + 1)
+                holder["text"] = text if len(text) <= MAX_HOOK_STDIN_BYTES else ""
+        except Exception:
+            holder["text"] = ""
+
     try:
-        raw = sys.stdin.buffer.read()
-        data = json.loads(raw.decode("utf-8", errors="replace") or "{}")
+        reader = threading.Thread(target=_read_stdin, name="harness-hook-stdin", daemon=True)
+        reader.start()
+        reader.join(HOOK_STDIN_TIMEOUT_SECONDS)
+        if reader.is_alive():
+            return {}
+        text = str(holder.get("text") or "")
+        data = json.loads(text or "{}")
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -123,7 +146,7 @@ def _runtime_profile_context(root: Path) -> str:
         flags = load_feature_flags(root)
     except Exception:
         flags = {}
-    profile = str(flags.get("profile") or os.getenv("HARNESS_PROFILE") or "standard").strip() or "standard"
+    profile = str(flags.get("profile") or os.getenv("HARNESS_PROFILE") or "off").strip() or "off"
     llm = flags.get("llm") if isinstance(flags.get("llm"), dict) else {}
     auto_pilot = flags.get("auto_pilot") if isinstance(flags.get("auto_pilot"), dict) else {}
     auto_watch = flags.get("auto_watch") if isinstance(flags.get("auto_watch"), dict) else {}
@@ -136,7 +159,7 @@ def _runtime_profile_context(root: Path) -> str:
         return bool(value)
 
     static_llm = bool(flags.get("static_llm", False))
-    can_manual_llm = b(llm, "enabled", True)
+    can_manual_llm = b(llm, "enabled", False)
     auto_mode = str(auto_pilot.get("mode", "safe") or "safe").strip().lower()
     profile_rank = {
         "off": 0, "light": 1, "standard": 2, "balanced": 4, "4": 4,
@@ -152,10 +175,10 @@ def _runtime_profile_context(root: Path) -> str:
     return (
         "Agent Harness runtime profile snapshot for this prompt:\n"
         f"- profile: {profile}\n"
-        f"- llm.enabled: {b(llm, 'enabled', True)}; llm.static: {b(llm, 'static', static_llm)}; static_llm: {static_llm}\n"
+        f"- llm.enabled: {b(llm, 'enabled', False)}; llm.static: {b(llm, 'static', static_llm)}; static_llm: {static_llm}\n"
         f"- auto_pilot.enabled: {b(auto_pilot, 'enabled', False)}; mode: {auto_pilot.get('mode', 'safe')}; llm: {b(auto_pilot, 'llm', False)}\n"
         f"- auto_watch.enabled: {b(auto_watch, 'enabled', False)}; mode: {auto_watch.get('mode', 'safe')}; llm: {b(auto_watch, 'llm', False)}\n"
-        f"- hooks.enabled: {b(hooks, 'enabled', True)}; lessons.enabled: {b(lessons, 'enabled', True)}; finops.enabled: {b(finops, 'enabled', True)}\n"
+        f"- hooks.enabled: {b(hooks, 'enabled', False)}; lessons.enabled: {b(lessons, 'enabled', False)}; finops.enabled: {b(finops, 'enabled', False)}\n"
         "Profile in harness.features.json wins over automatic rules. Do not change profile unless the current user prompt explicitly asks.\n"
         f"{action_line}\n"
         "Mandatory code-turn contract: if this turn edits code in a meaningful batch, run auto_trigger stage=post_edit after edits and stage=final before the final answer, or run panel_review once for the whole batch. Do not wait for the user to ask.\n"
@@ -432,29 +455,30 @@ def main() -> int:
     payload = _payload()
     root = _project_dir(payload)
     prompt = _prompt_text(payload)
-    _register_project(root)
     if prompt:
         with _workspace_env(root):
             parts = [_runtime_profile_context(root)]
-            if not _feature_enabled("HARNESS_HOOKS_ENABLED", True, root):
+            if not _feature_enabled("HARNESS_HOOKS_ENABLED", False, root):
                 _emit_additional_context(parts)
                 return 0
+            _register_project(root)
             preflight_context, preflight = _summarize_preflight(root, prompt)
             parts.append(preflight_context)
             parts.append(_goal_lifecycle_context(root, prompt, preflight))
-            if _feature_enabled("HARNESS_LESSONS_ENABLED", True, root):
+            if _feature_enabled("HARNESS_LESSONS_ENABLED", False, root):
                 _record_project_seen(root)
                 parts.append(_prior_lessons_context(root, prompt))
             _emit_additional_context(parts)
             return 0
 
     with _workspace_env(root):
-        if not _feature_enabled("HARNESS_HOOKS_ENABLED", True, root):
+        if not _feature_enabled("HARNESS_HOOKS_ENABLED", False, root):
             return 0
 
+        _register_project(root)
         tool = _tool_name(payload)
         if tool in EDIT_TOOLS:
-            if _feature_enabled("HARNESS_LESSONS_ENABLED", True, root):
+            if _feature_enabled("HARNESS_LESSONS_ENABLED", False, root):
                 _record_edit(payload, root, tool)
             _emit_additional_context([_post_edit_context(root)], event_name="PostToolUse")
     return 0

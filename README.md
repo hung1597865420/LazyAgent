@@ -35,8 +35,8 @@ python -m pip install -r requirements.txt
 if (!(Test-Path .env.example)) { throw ".env.example is missing. Run this from the LazyAgent repo root or pull the latest commit." }
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 notepad .env
-harness-full-setup.bat
-harness-toggle.bat status
+.\harness-full-setup.bat
+.\harness-toggle.bat status
 ```
 
 Fill `.env` with your OpenAI-compatible 9Router endpoint/key before using LLM-backed tools. If `.env` already existed, compare it with `.env.example` so new required variables are not missing.
@@ -68,7 +68,7 @@ Fill `.env` with your OpenAI-compatible 9Router endpoint/key before using LLM-ba
 
 ## 1. Tổng Quan Kiến Trúc & Phân Vai Agent
 
-LazyAgent/Agent Harness được xây dựng để làm "hội đồng cố vấn" hỗ trợ cho AI coder chính (**Claude Code**, **Gemini** trên Antigravity IDE). Runtime hiện đăng ký **107 MCP tools**: lifecycle/preflight routing, cross-session coordination, core LLM tools, goal autopilot, lesson memory, CRG-lite graph review, ECC-inspired ops doctors, BA/market research gates, Hallmark/Spec Kit/UI/workflow bridges, OfficeCLI bridge, scope-creep guard, một compatibility shim cho quota cũ, và static/static-first analyzers; Auto-Pilot có thể tự gọi scanner/reviewer phù hợp sau edit.
+LazyAgent/Agent Harness được xây dựng để làm "hội đồng cố vấn" hỗ trợ cho AI coder chính (**Claude Code**, **Gemini** trên Antigravity IDE). Runtime hiện đăng ký **108 MCP tools**: lifecycle/preflight routing, cross-session coordination, MCP stale process janitor, core LLM tools, goal autopilot, lesson memory, CRG-lite graph review, ECC-inspired ops doctors, BA/market research gates, Hallmark/Spec Kit/UI/workflow bridges, OfficeCLI bridge, scope-creep guard, một compatibility shim cho quota cũ, và static/static-first analyzers; Auto-Pilot có thể tự gọi scanner/reviewer phù hợp sau edit.
 
 ```
         Claude Code / Gemini (AI coder chính)
@@ -185,7 +185,10 @@ WORKSPACE_ROOT=
 
 # Auto features.
 HARNESS_FEATURES_FILE=
-HARNESS_AUTO_PILOT=1
+HARNESS_FINOPS_ENABLED=0
+HARNESS_HOOKS_ENABLED=0
+HARNESS_LESSONS_ENABLED=0
+HARNESS_AUTO_PILOT=0
 HARNESS_AUTO_MODE=safe
 HARNESS_STATIC_LLM=0
 HARNESS_AUTO_LLM=0
@@ -194,9 +197,27 @@ HARNESS_AUTO_WATCH_MODE=safe
 HARNESS_AUTO_WATCH_LLM=0
 HARNESS_AUTO_WATCH_INTERVAL=3
 HARNESS_AUTO_WATCH_DEBOUNCE=2
+HARNESS_COORDINATION_ENABLED=0
+
+# MCP stale process janitor. Default on, no LLM/token use.
+HARNESS_MCP_JANITOR_ENABLED=1
+HARNESS_MCP_JANITOR_INTERVAL_SECONDS=60
+HARNESS_MCP_MAX_PROCESSES_PER_REPO=3
+HARNESS_MCP_PROCESS_STALE_SECONDS=300
+HARNESS_MCP_NO_HEARTBEAT_SECONDS=180
+HARNESS_MCP_PARENT_DEAD_SECONDS=30
+HARNESS_MCP_AUTO_TRIGGER_TIMEOUT=150
+HARNESS_MCP_CONFLICT_CHECK_TIMEOUT=5
+
+# Cross-session coordinator SQLite wait cap.
+HARNESS_COORDINATION_DB_MODE=sharded
+HARNESS_COORDINATION_BUSY_TIMEOUT_MS=1500
+
+# Direct MCP run_in_sandbox: local Python execution, trusted debug only.
+HARNESS_ALLOW_RUN_IN_SANDBOX=0
 
 # Hard kill-switch for all LLM calls.
-HARNESS_LLM_ENABLED=1
+HARNESS_LLM_ENABLED=0
 ```
 
 ### 2.2.1. Kết nối 9Router OpenAI Codex provider
@@ -293,7 +314,7 @@ harness-full-setup.bat --start-dashboard
 
 `harness-full-setup.bat` tự cài Python deps, Playwright, sync `merge_settings.py` cho Claude/Gemini/Codex, đăng ký Claude MCP nếu có CLI `claude`, install git pre-commit hook nếu repo có `.git`, copy `llmwiki/` sang `~/.claude/llmwiki`, và cài Windows Scheduled Task `AgentHarnessAutoWatch` để gọi `auto_watch.py` lúc user đăng nhập. Mặc định script ghi profile global `off` vào `%USERPROFILE%\.agent-harness\harness.features.json`: cài đủ năng lực nhưng không bật LLM, FinOps writes, lesson capture, hooks runtime, Auto-Pilot, Auto-Watch, hay coordinator DB writes. Scheduled Task vẫn an toàn vì `auto_watch.py` đọc profile global `off` rồi thoát ngay; muốn bật full thật thì chạy rõ `harness-full-setup.bat --profile max`; khi đó batch bật toàn bộ feature flag trong file global và start Auto-Watch. Nếu thiếu `.env`, script copy `.env.example` thành `.env`, skip smoke test và nhắc user điền 9Router credentials.
 
-Double-click `harness-toggle.bat` sẽ mở menu tương tác và không tự đóng ngay. Batch toggle được từng feature riêng: `llm`, `finops`, `hooks`, `lessons`, `auto-pilot`, `auto-pilot-llm`, `auto-watch`, `auto-watch-llm`, `static-llm`, `wiki`, `code-index`, `coordination`, `dashboard`; mọi thay đổi ghi vào profile global `%USERPROFILE%\.agent-harness\harness.features.json`, nên áp dụng cho mọi repo đang dùng LazyAgent. Các flag đã được code đọc trực tiếp gồm LLM hard kill-switch, FinOps logging, hook bridge, lesson memory, Auto-Pilot, Auto-Watch, static LLM enrichment, và cross-session coordinator. `hooks=off` vẫn cho phép hook prompt inject một snapshot profile read-only ở client hỗ trợ hooks; Gemini/Antigravity không có hook prompt tương đương trong config hiện tại nên `GEMINI.md` bắt buộc refresh profile bằng cách đọc file global hoặc `harness-toggle.bat status/json` ở đầu mỗi prompt/session. `wiki`, `code-index`, `dashboard` là on-demand/manual preference; `coordination` là static safety guard không gọi LLM nhưng vẫn có thể ghi SQLite heartbeat/lease khi bật. Batch có action riêng cho dashboard/watch/hook install. Để tránh agent tự đổi runtime profile, mọi lệnh CLI có ghi `harness.features.json` phải set `HARNESS_ALLOW_PROFILE_WRITE=1`; menu tương tác được xem là user-approved.
+Double-click `harness-toggle.bat` sẽ mở menu tương tác và không tự đóng ngay. Batch toggle được từng feature riêng: `llm`, `finops`, `hooks`, `lessons`, `auto-pilot`, `auto-pilot-llm`, `auto-watch`, `auto-watch-llm`, `static-llm`, `wiki`, `code-index`, `coordination`, `mcp-janitor`, `dashboard`; mọi thay đổi ghi vào profile global `%USERPROFILE%\.agent-harness\harness.features.json`, nên áp dụng cho mọi repo đang dùng LazyAgent. Các flag đã được code đọc trực tiếp gồm LLM hard kill-switch, FinOps logging, hook bridge, lesson memory, Auto-Pilot, Auto-Watch, static LLM enrichment, cross-session coordinator, và MCP stale process janitor. `hooks=off` vẫn cho phép hook prompt inject một snapshot profile read-only ở client hỗ trợ hooks; Gemini/Antigravity không có hook prompt tương đương trong config hiện tại nên `GEMINI.md` bắt buộc refresh profile bằng cách đọc file global hoặc `harness-toggle.bat status/json` ở đầu mỗi prompt/session. `wiki`, `code-index`, `dashboard` là on-demand/manual preference; `coordination` là static safety guard không gọi LLM nhưng vẫn có thể ghi SQLite heartbeat/lease khi bật. `mcp-janitor` mặc định bật ở mọi profile vì không dùng token và chỉ dọn process MCP stale đã có bằng chứng; tắt nó chỉ khi debug transport. Batch có action riêng cho dashboard/watch/hook install. Để tránh agent tự đổi runtime profile, mọi lệnh CLI có ghi `harness.features.json` phải set `HARNESS_ALLOW_PROFILE_WRITE=1`; menu tương tác được xem là user-approved.
 
 Maintenance rule: khi thêm/xóa runtime feature hoặc đổi ý nghĩa profile, update cả `harness-toggle.bat`, `harness-full-setup.bat`, `merge_settings.py` profile policy và README trong cùng batch.
 
@@ -322,7 +343,33 @@ python merge_settings.py
 python -c "import asyncio,json; from tools.ops import adapter_parity_doctor; print(json.dumps(asyncio.run(adapter_parity_doctor()), indent=2, ensure_ascii=False))"
 ```
 
-Kỳ vọng là `adapter_parity_doctor.ready=true`, record `antigravity-runtime-cache` không có `scratch_dir_exists=true`, `runtime_mcp_processes.scratch_process_count=0`, và `ambiguous_process_count=0`. Nhiều `current_repo_process_count` có thể bình thường nếu đang mở nhiều Claude/Codex/Gemini session cùng lúc, vì mỗi MCP stdio client spawn một server riêng. Nếu chỉ có 1-2 session mà thấy 4-5 process repo sống, hoặc có `ambiguous_process_count>0`, stop run đang kẹt rồi restart Claude tab/Antigravity window để nó spawn MCP process mới. Nếu vẫn treo, kill đúng các process `mcp_server.py` stale rồi mở lại client; không cần xóa repo hay tạo lại scratch.
+Kỳ vọng là `adapter_parity_doctor.ready=true`, record `antigravity-runtime-cache` không có `scratch_dir_exists=true`, `runtime_mcp_processes.scratch_process_count=0`, và `ambiguous_process_count=0`. `current_repo_process_count` là số process đang chạy đúng file server của LazyAgent; nếu cùng một harness được dùng global cho nhiều repo thì số này có thể cao. Muốn biết repo hiện tại thật sự đang có bao nhiêu MCP session, xem `served_current_workspace_process_count` và từng process `heartbeat_workspace`. Nếu chỉ có 1-2 session trong repo hiện tại mà `served_current_workspace_process_count` vẫn 4-5, hoặc có `ambiguous_process_count>0`, stop run đang kẹt rồi restart Claude tab/Antigravity window để nó spawn MCP process mới. Nếu vẫn treo, kill đúng các process `mcp_server.py` stale rồi mở lại client; không cần xóa repo hay tạo lại scratch.
+
+MCP stale process janitor level 3 đã được bật mặc định để tự phát hiện case trên. Mỗi MCP process ghi heartbeat nhỏ vào `%USERPROFILE%\.agent-harness\mcp_processes\<pid>.json` gồm PID, parent PID, harness server path và workspace runtime. Khi client gọi `list_tools` hoặc bất kỳ MCP tool nào, `mcp_server.py` tự ghi heartbeat cho process hiện tại rồi kick janitor nền theo interval `HARNESS_MCP_JANITOR_INTERVAL_SECONDS` mặc định 60 giây. Mặc định janitor nền chạy non-destructive/dry-run để báo candidate; destructive cleanup chỉ chạy khi bật rõ `HARNESS_ALLOW_MCP_JANITOR_KILL=1` trong trusted maintenance session. Khi được bật kill, janitor chỉ kill bằng `taskkill /T /F` khi có bằng chứng mạnh: legacy Antigravity scratch process, parent process đã chết quá `HARNESS_MCP_PARENT_DEAD_SECONDS` **và** process đó được chứng minh thuộc đúng scratch/current workspace/current harness heartbeat, heartbeat cùng workspace stale và số process workspace vượt `HARNESS_MCP_MAX_PROCESSES_PER_REPO`, process cùng workspace đã stale và được start trước phiên bản runtime harness hiện tại, process repo không có heartbeat cũ quá `HARNESS_MCP_NO_HEARTBEAT_SECONDS` và nhóm unknown vượt cap, hoặc heartbeat workspace khác đã stale lâu và tổng process cùng harness vượt cap. MCP boundary reject tham số janitor ngoài range, direct planner vẫn clamp phòng gọi nội bộ sai. Direct MCP call mặc định chỉ cho `dry_run=true`; muốn gọi destructive `dry_run=false` bằng tay cũng phải bật cùng flag. Nó không kill PID hiện tại, không kill workspace khác chỉ vì idle ngắn hạn, và `harness_doctor` luôn chạy `mcp_process_janitor(dry_run=true)` để báo trước candidate nếu có.
+
+Các knob chính:
+
+```env
+HARNESS_MCP_JANITOR_ENABLED=1
+HARNESS_MCP_JANITOR_INTERVAL_SECONDS=60
+HARNESS_MCP_MAX_PROCESSES_PER_REPO=3
+HARNESS_MCP_PROCESS_STALE_SECONDS=300
+HARNESS_MCP_NO_HEARTBEAT_SECONDS=180
+HARNESS_MCP_PARENT_DEAD_SECONDS=30
+HARNESS_ALLOW_MCP_JANITOR_KILL=0
+HARNESS_GOAL_RELEVANCE_MAX_CHECKS=64
+HARNESS_GOAL_RELEVANCE_STALE_SECONDS=43200
+HARNESS_RUNTIME_LOG_MAX_BYTES=10000000
+HARNESS_RUNTIME_LOG_KEEP_BYTES=5000000
+```
+
+Goal lifecycle cũng có stale-context guard: nếu `.harness_goal_state.json` còn active từ prompt cũ nhưng task hiện tại không liên quan và goal đã bị check quá nhiều hoặc quá lâu, `auto_trigger` bỏ `goal_alignment`, trả warning `active goal ignored...`, và không trộn mục tiêu cũ vào task mới. Runtime JSONL logs (`.harness_run_ledger.jsonl`, `.harness_orchestrator.jsonl`) tự tail-compact khi vượt `HARNESS_RUNTIME_LOG_MAX_BYTES`, giữ line cuối theo `HARNESS_RUNTIME_LOG_KEEP_BYTES` để máy không bị phình log mãi.
+
+Kiểm tra thủ công khi cần debug, không bắt buộc trong vận hành thường ngày:
+
+```powershell
+python -c "import json; from tools.ops import mcp_process_janitor; print(json.dumps(mcp_process_janitor(dry_run=True), indent=2, ensure_ascii=False))"
+```
 
 Hai lỗi profile hay gây hiểu nhầm:
 
@@ -360,7 +407,7 @@ Harness không vendor nguyên repo Hallmark, Spec Kit, `ibelick/ui-skills`, `mat
 - **Hallmark bridge:** `hallmark_bridge(action="preflight")` đọc framework/tokens/fonts/motion/ui scope theo kiểu Hallmark trước khi code UI; `audit_plan` trả checklist; `write_preflight` ghi `.hallmark/preflight.json` khi `allow_mutation=true` và profile cho phép. `a11y_auditor` vẫn chỉ là post-code audit WCAG/design-state, không phải tool thiết kế.
 - **UI Skills router:** `ui_skill_router` lấy taxonomy của `ibelick/ui-skills`, chọn tối đa 3 checklist nhỏ (`ui-ux-advisor`, `baseline-ui`, `fixing-accessibility`, `fixing-motion-performance`, `fixing-metadata`, `improve-ui`) để tránh UI task nào cũng kéo review nặng. `ui-ux-advisor` là cố vấn product-design cho mọi lần chỉnh UI/UX: neo vào user job/audience/success metric, kiểm primary flow/state/microcopy/hierarchy trước khi code. Auto-Pilot vẫn dùng `a11y_auditor`/`visual_reviewer` sau code khi phù hợp.
 - **Spec Kit bridge:** `speckit_bridge(action="status"|"snapshot")` đọc CLI/artifacts/specs hiện có; `init` gọi `specify init --here --integration <agent>` nếu CLI có sẵn; `scaffold` tạo `specs/<feature>/spec.md`, `plan.md`, `tasks.md` fallback khi profile/allow_mutation cho phép. Feature mới đi qua BA discovery trước rồi mới vào Spec Kit/spec-first.
-- **Workflow router + BA gates:** `workflow_router` lấy phần Matt workflow và thêm bước BA + research advisor: feature/product/workflow/project mới đi `ba_discovery` -> `market_research_advisor` -> `spec_first`; UI/UX edit đi `market_research_advisor` -> `ui_ux_advisor` -> `ui_skill_router`. `ba_discovery` là MCP tool tĩnh thật: nếu prompt còn mơ hồ về domain/acronym, loại công ty/sản phẩm, role người dùng, object catalog hoặc source-of-truth thì trả `status="needs_clarification"` + `blocking_questions`, agent phải hỏi user trước khi research/spec/code. `market_research_advisor` cũng là MCP tool tĩnh: khi context chưa đủ thì chặn research đại; khi đủ context thì trả research queries, nguồn nên ưu tiên, pattern nên mượn/né và acceptance criteria update để agent chính hoặc `goal_runner` dùng web/official docs/product examples nếu profile cho phép. Debug/spec/tickets/wayfinder/domain-context/code-review-axes/TDD seam/architecture deepening vẫn được route tĩnh. `bug_repro_guard` là P0 static check: debug task phải có repro command/output trước khi fix kiểu đoán mò.
+- **Workflow router + BA gates:** `workflow_router` lấy phần Matt workflow và thêm bước BA + research advisor: feature/product/workflow/project mới đi `ba_discovery` -> `market_research_advisor` -> `spec_first`; UI/UX edit hiện có đi `market_research_advisor` -> `ui_ux_advisor` -> `ui_skill_router` mà không BA-loop nếu chưa phải feature/workflow mới. `ba_discovery` là MCP tool tĩnh thật: nếu prompt còn mơ hồ về domain/acronym, loại công ty/sản phẩm, role người dùng, object catalog hoặc source-of-truth thì trả `status="needs_clarification"` + `blocking_questions`, agent phải hỏi user trước khi research/spec/code. Với task không phải catalog, BA brief dùng acceptance/risk generic theo user job/state/permission/success metric, không hardcode EMS/catalog. `market_research_advisor` cũng là MCP tool tĩnh: khi context chưa đủ thì chặn research đại; khi đủ context thì trả research queries, nguồn nên ưu tiên, pattern nên mượn/né và acceptance criteria update để agent chính hoặc `goal_runner` dùng web/official docs/product examples nếu profile cho phép. Debug/spec/tickets/wayfinder/domain-context/code-review-axes/TDD seam/architecture deepening vẫn được route tĩnh. `bug_repro_guard` là P0 static check: debug task phải có repro command/output trước khi fix kiểu đoán mò.
 - **Lesson quality gate:** `lesson_curator` và mọi đường ghi global procedure dùng Cangjie-style static RIA-TV gate: title/summary, actionable steps, trigger, boundary, should-trigger/should-not-trigger/edge-case prompts, và reject common-sense/secret/local/debug-only memory trước khi promote global.
 - **Profile gate:** profile `off` chỉ cho bridge/router chạy read-only/status/preflight/snapshot/static report; không tự gọi Hallmark/Spec Kit/Workflow LLM workflow, không tự init/scaffold Spec Kit, không gọi `goal_runner`.
 
@@ -476,7 +523,7 @@ Nếu dùng `uv`, `conda`, hoặc venv riêng, thay `python` trong lệnh `claud
 | Auto-Pilot | Global `harness.features.json`: `auto_pilot.enabled=true`, `mode=safe` | Gọi `auto_trigger(changed_files=[...], stage="post_edit")`; muốn auto gọi 9Router phải bật thêm `auto_pilot.llm=true` |
 | Production readiness gate | MCP connected; dùng `mode=max` trước deploy thật | Gọi `prod_readiness_gate(changed_files=[...], task="release/prod check", mode="max")`; chỉ deploy/claim prod-ready khi verdict cho phép |
 | Auto-Watch daemon | Mặc định tắt để chống phát sinh 9Router ẩn; bật bằng global `harness.features.json`: `auto_watch.enabled=true`. Khi bật, một watcher global đọc `%USERPROFILE%\.agent-harness\watch.repos.json`, mặc định `mode=safe` và `llm=false` | Xem `.harness_auto_watch.log` trong repo và `%USERPROFILE%\.agent-harness\auto_watch.global.pid`; watcher dùng lock + heartbeat để tránh PID stale/spawn trùng. Snapshot bỏ qua mọi runtime dir/file `.harness/`, `.harness_*`, `.claude/audit`, `REVIEW_REPORT.md`, `llmwiki/raw/.bootstrapped`; `auto_trigger` cũng lọc lại lần hai để không tự review log/cache/smoke/test artifact rồi đốt token. |
-| Cross-session coordinator | Global `harness.features.json`: `manual_features.coordination.enabled=true` từ `light` trở lên | `coordination_status`, `active_sessions`, `claim_files`, `conflict_check`; DB mặc định ở `%USERPROFILE%\.agent-harness\coordination.db`, không gọi 9Router |
+| Cross-session coordinator | Global `harness.features.json`: `manual_features.coordination.enabled=true` từ `light` trở lên | `coordination_status`, `active_sessions`, `claim_files`, `conflict_check`; DB mặc định shard theo repo ở `%USERPROFILE%\.agent-harness\coordination\<workspace_id>.db`, không gọi 9Router |
 | Local/global llmwiki | Local wiki tự bootstrap `llmwiki/raw` + `wiki/*` lần đầu; copy seed vào `~/.claude/llmwiki` nếu muốn share global knowledge | `wiki_query("jwt")`, `wiki_lint` |
 | Lesson Memory local/global | Tự bật qua MCP hooks + `auto_trigger` + `goal_runner`; local ghi trong project, global ghi vào `~/.claude` khi lesson reusable qua curator | Xem `.harness_lessons.jsonl`, `~/.claude/.harness_global_lessons.jsonl`, hoặc gọi `run_ledger` |
 | Code index polyglot | `tree-sitter-languages` + `index_codebase` | `semantic_search("panel_review")` |
@@ -487,13 +534,17 @@ Nếu dùng `uv`, `conda`, hoặc venv riêng, thay `python` trong lệnh `claud
 | FinOps | SQLite file `.harness_finops.db` tự tạo | `finops_stats`; thống kê token/cost local, không chặn request. Quota thật xem trong 9Router dashboard/API pool. |
 | Web dashboard tùy chọn | `python server.py` | Mở `http://localhost:8000` |
 
-### 2.6. Danh mục đủ 107 MCP tools và cần chuẩn bị gì
+Security/config scan là static-first: test fixtures hoặc regex denylist phải gắn marker rõ như `# pragma: test-secret` hoặc `# pragma: allowlist secret`; scanner chỉ skip đúng secret line có marker explicit, `# nosec`/`nosecret`/`noqa` không còn được dùng để che secret. Candidate scanner luôn resolve path và bỏ qua symlink/`..` trỏ ra ngoài workspace; scan helper dừng sớm ở cap 2000 file để repo lớn không treo MCP. `config_security_audit` tách env runtime bắt buộc khỏi env smoke/debug/external-client (`SMOKE_*`, `CODEX_*`, `GEMINI_*`, `HARNESS_GOAL_AGENT_CMD`, v.v.) để report không đỏ giả. `env_parity_checker` resolve path trước rồi mới đọc file để chặn `..`/symlink trỏ ra ngoài workspace. `profiler(code)` fail-closed vì chạy arbitrary Python trong process harness là unsafe; dùng `run_in_sandbox` với opt-in rõ hoặc benchmark allowlist nếu cần debug trusted. `telemetry_debugger` không tự đọc file chỉ vì stack trace nhắc tới path; muốn gửi file context vào `suggest_fix` phải truyền `allowed_files` explicit, log text được cap/redact trước khi gửi advisor, và redaction che cả PEM/private key block, bearer/basic auth, key/token assignment, URL credential, JWT, AWS/GitHub classic/fine-grained PAT/OpenAI-style token. `performance_regression_detector` cũng redact diff/snippet trước khi gọi LLM. `schema_drift` tạo `.harness_schema_baseline.json` bằng temp file + `os.replace` để tránh baseline JSON nửa vời khi nhiều MCP call chạy cùng lúc. `context_budget` dedupe static context theo content hash, nên cùng một skill được copy ở `.claude` và `.agents` chỉ tính một lần; README vẫn là file docs lớn nên public cleanup lâu dài nên tách dần sang `docs/`.
+
+CI public-readiness nằm ở `.github/workflows/harness-smoke.yml`: Windows/Python 3.11, `permissions: contents: read`, checkout tắt `persist-credentials`, pip cache, install requirements, `compileall`, list MCP tools, `harness_doctor`, `env_parity_checker`, và `secret_scanner` trên nhóm source quan trọng. CI này cố ý không chạy full `smoke_test.py` vì full smoke là regression suite dài, dễ làm máy/runner chậm; dùng targeted smoke để bắt vỡ install cơ bản trước. `ci_pipeline_validator` tự normalize Windows path separator nên no-arg scan vẫn detect `.github/workflows/*.yml`.
+
+### 2.6. Danh mục đủ 108 MCP tools và cần chuẩn bị gì
 
 | Nhóm | Tools | Phụ thuộc chính | Khi dùng |
 |---|---|---|---|
 | Orchestration | `goal_autopilot`, `goal_supervisor`, `goal_runner`, `auto_trigger`, `prod_readiness_gate`, `release_orchestrator`, `run_single_agent`, `list_agents` | MCP connected, `.env` nếu gọi agent LLM, optional agent CLI | Prompt-only goal flow, direct prompt runner, hard next-action loop, Auto-Pilot, production/release gate, gọi thẳng agent, xem model mapping |
 | Cross-session coordination | `session_heartbeat`, `active_sessions`, `claim_files`, `release_files`, `conflict_check`, `takeover_stale_claim`, `coordination_status`, `coordination_policy`, `coordination_events`, `coordination_advisor` | SQLite stdlib; global feature `coordination=true` | Nhiều Claude/Gemini/Codex/opencode session cùng làm một repo: heartbeat, file lease, snapshot hash, conflict gate trước final/review/commit |
-| Harness ops | `harness_doctor`, `install_manifest`, `adapter_parity_doctor`, `mcp_inventory`, `context_budget`, `context_auditor`, `ask_codebase_health`, `goal_runner_control`, `run_ledger`, `policy_profile`, `agent_adapters`, `benchmark_runner`, `patch_safety_check`, `integration_router`, `workflow_router`, `bug_repro_guard`, `ui_skill_router`, `hallmark_bridge`, `speckit_bridge`, `scope_creep_detector`, `office_bridge` | Git, optional agent CLI, optional `specify` CLI, optional `officecli` | Self-check, dry-run install manifest, cross-agent parity, MCP config inventory, context/token overhead audit, ask_codebase preflight, runner resume/status, audit ledger, profiles, adapters, benchmark dry-run, isolated patch check, Hallmark preflight, BA discovery/UI/workflow routing, debug repro guard, Spec Kit status/init/scaffold, scope drift, Office doc inspect/validate |
+| Harness ops | `harness_doctor`, `install_manifest`, `adapter_parity_doctor`, `mcp_inventory`, `mcp_process_janitor`, `context_budget`, `context_auditor`, `ask_codebase_health`, `goal_runner_control`, `run_ledger`, `policy_profile`, `agent_adapters`, `benchmark_runner`, `patch_safety_check`, `integration_router`, `workflow_router`, `bug_repro_guard`, `ui_skill_router`, `hallmark_bridge`, `speckit_bridge`, `scope_creep_detector`, `office_bridge` | Git, optional agent CLI, optional `specify` CLI, optional `officecli` | Self-check, dry-run install manifest, cross-agent parity, MCP config inventory, stale MCP process cleanup, context/token overhead audit, ask_codebase preflight, runner resume/status, audit ledger, profiles, adapters, benchmark dry-run, isolated patch check, Hallmark preflight, BA discovery/UI/workflow routing, debug repro guard, Spec Kit status/init/scaffold, scope drift, Office doc inspect/validate |
 | Deep reasoning/review | `consult`, `alt_implementation`, `panel_review`, `suggest_fix`, `quick_task`, `ask_codebase`, `swarm_debug` | 9Router models, `SPARE_MODELS`, workspace files | Design, alternative implementation, review cuối, debug bí, việc vặt, hỏi codebase |
 | Security fix loop | `security_autofix`, `auto_tester`, `run_in_sandbox` | Git worktree, pytest, 9Router debugger/tester | Auto-fix Critical/High security finding, sinh test, chạy reproducer cô lập |
 | Wiki/memory | `wiki_ingest`, `wiki_query`, `wiki_lint`, `doc_sync`, `lesson_curator` | `llmwiki/raw`, `llmwiki/wiki`, `.harness_lessons.jsonl`, `~/.claude/.harness_global_lessons.jsonl`, README | Ingest/query wiki, ghi lesson local/global, lọc lesson trước khi promote global, đồng bộ docs |
@@ -535,7 +586,7 @@ python test_goal.py
 python smoke_test.py
 ```
 
-Kết quả: tất cả pass. `smoke_test.py` xác nhận MCP registry có 105 tools, `goal_autopilot status`, `goal_supervisor`, `goal_runner` dry-run, cross-session coordinator, ops tools, distilled integration/workflow/UI bridges, OfficeCLI/scope guard bridges, quota compatibility shim, 5 gap tools mới, và các nhánh `prod_readiness_gate`:
+Kết quả: tất cả pass. `smoke_test.py` xác nhận MCP registry có 108 tools, `goal_autopilot status`, `goal_supervisor`, `goal_runner` dry-run, cross-session coordinator, MCP stale process janitor, ops tools, distilled integration/workflow/UI bridges, OfficeCLI/scope guard bridges, quota compatibility shim, 5 gap tools mới, và các nhánh `prod_readiness_gate`:
 
 - docs-only safe path trả verdict hợp lệ, không cần 9Router.
 - invalid `mode` trả error.
@@ -591,7 +642,7 @@ Các capability chính hiện có:
 - **Dirty worktree scoped:** worktree isolation không còn block vì `README.md`, `REVIEW_REPORT.md`, `.harness_*`, `.Codex/`, `llmwiki/`, hoặc `.env`; chỉ abort khi file sắp copy về bị user sửa đúng scope.
 - **Runtime workspace safe:** `_run_cmd_safe`, `git diff`, sandbox và swarm path checks dùng workspace runtime, tránh MCP process cũ chạy nhầm project.
 - **Goal concurrency guard:** goal check retry khi part đã advance trong lúc agent khác đang check, tránh ghi đè `last_result` cũ.
-- **Sandbox exit-code contract:** `run_in_sandbox` trả `returncode`; swarm debugger dùng exit code thật thay vì đoán qua text `passed/failed`.
+- **Sandbox exit-code contract:** direct MCP `run_in_sandbox` mặc định bị khóa bằng `HARNESS_ALLOW_RUN_IN_SANDBOX=0` vì chạy Python local với quyền user; khi bật trusted debug thì tool chỉ chạy Python, đóng `stdin` để không đụng MCP stdio, trả `returncode`, và khi timeout trả `timeout_seconds`/`killed`/`hint` thay vì JSON câm; swarm debugger dùng exit code thật thay vì đoán qua text `passed/failed`.
 - **Rules sync:** `merge_settings.py` cập nhật Claude/Gemini/Codex để agent gọi `auto_trigger`, rồi hỏi `goal_supervisor`, không tự đoán vòng lặp. MCP server cũng tự lazy-merge rules theo `RULES_VERSION` khi client `list_tools` hoặc gọi tool đầu tiên, nên sau update code không cần nhớ chạy merge tay.
 - **Docs-gate R11:** `~/.claude/hooks/user_prompt_submit.py` không còn hỏi user ở mỗi mốc 5 prompt. Mặc định hook chỉ ghi `.claude/audit/docs-gate-backlog.jsonl`; nếu bật `LLMWIKI_DOCS_GATE_INJECT=1` thì chỉ inject nhắc nội bộ "không hỏi user", để agent tự update docs nhẹ hoặc ghi backlog.
 - **Rules merge hardening:** managed section chỉ match sentinel ở đầu dòng ngoài code fence; nếu block thật bị thiếu end marker thì replace sạch block hỏng, còn marker trong ví dụ/code block không làm mất nội dung. Lazy merge dùng lock file có pid/timestamp/version và stale-lock takeover để tránh ghi đè khi nhiều client cùng nạp rules.
@@ -709,10 +760,13 @@ Nếu `ask_codebase` vẫn báo model cũ hoặc không có `model_attempts`, MC
 | `/mcp` không thấy `agent-harness` | Chưa restart client hoặc `claude mcp add` dùng sai Python/path | Chạy lại installer, dùng absolute path tới `mcp_server.py` |
 | Tool như `a11y_auditor` không hiện trong list | Client lazy-load/deferred tool exposure | Search đúng capability/tool name; namespace thường là `mcp__agent_harness__a11y_auditor` |
 | `ValueError: Thiếu ROUTER...` | `.env` thiếu endpoint/key hoặc MCP chạy từ env khác | Đặt `.env` cạnh `mcp_server.py`, đăng ký đúng Python/interpreter |
-| Antigravity/Claude kẹt ở `Agent-harness [policy_profile]` hoặc tool static chạy quá lâu | IDE đang giữ MCP process cũ hoặc spawn scratch cache cũ trong `~/.gemini/antigravity-ide/scratch/agent-harness`; cũng có thể còn nhiều `mcp_server.py` process từ session treo | Chạy `python merge_settings.py` để quarantine scratch cache + sync MCP config, chạy `adapter_parity_doctor` xem `antigravity-runtime-cache`, rồi stop run/restart Claude tab hoặc Antigravity window |
+| Antigravity/Claude kẹt ở `Agent-harness [policy_profile]` hoặc tool static chạy quá lâu | IDE đang giữ MCP process cũ hoặc spawn scratch cache cũ trong `~/.gemini/antigravity-ide/scratch/agent-harness`; cũng có thể còn nhiều `mcp_server.py` process từ session treo | Bản mới tự chạy `mcp_process_janitor` nền trên MCP discovery/tool call và `harness_doctor` dry-run để báo candidate. Chạy `python merge_settings.py` để quarantine scratch cache + sync MCP config, restart Claude tab/Antigravity window để nạp server mới; chỉ debug tay bằng `mcp_process_janitor(dry_run=true)` nếu vẫn thấy treo |
+| `coordination_status` / `conflict_check` báo `database is locked` hoặc client báo timeout 300s | Nhiều session trong cùng repo vừa ghi heartbeat/lease vào coordination DB cùng lúc, hoặc MCP session cũ chưa nạp bản sharded DB/hard-timeout mới | Coordinator mặc định shard DB theo repo/branch và chỉ chờ `HARNESS_COORDINATION_BUSY_TIMEOUT_MS=1500`; direct MCP `conflict_check` còn có hard deadline `HARNESS_MCP_CONFLICT_CHECK_TIMEOUT=5` để trả `status=degraded`/fail-open thay vì treo client. Restart Claude/Gemini/Antigravity tab để MCP cũ rời DB legacy `%USERPROFILE%\.agent-harness\coordination.db` và nạp schema mới. |
 | `panel_review`/`ask_codebase` timeout hoặc answer bị cụt | 9Router quota thấp, context quá lớn, output budget thấp, primary model chậm, hoặc MCP process cũ chưa restart | Với `ask_codebase`, restart MCP client trước; giữ spares tắt mặc định để fallback nhanh. Với `panel_review`, MCP path mặc định dùng `fast=true`, cap reviewer `agent_timeout<=45s`, và có hard deadline `HARNESS_MCP_PANEL_TIMEOUT` (default 240s, max 285s) để trả `degraded/timeout` thay vì treo client. Nếu tool schema chưa thấy `fast/agent_timeout`, restart MCP client. |
 | UI báo `Tool returned no content` sau `ask_codebase` | MCP session cũ hoặc exception ở response boundary trước khi client nhận text | Bản mới bọc `_json_response`/`call_tool` để luôn trả JSON text; restart MCP client nếu vẫn thấy lỗi này |
-| `auto_trigger(max)` timeout ở MCP client | Quá nhiều check 9Router chạy cùng lúc hoặc tool con không cancel nhanh | Per-tool timeout bị cap 240s; tổng call cap 270s; mặc định chỉ chạy top-priority checks trong batch và trả `degraded/skipped_tools` nếu phải defer |
+| `auto_trigger` báo `sent no response or progress for 180s` ở MCP client | MCP client cắt tool trước khi auto-trigger gom xong các check, thường do panel/review con chạy sát deadline | MCP path có hard deadline riêng `HARNESS_MCP_AUTO_TRIGGER_TIMEOUT=150` (max 175) để trả JSON `degraded/timeout` trước khi client treo; panel_review bên trong auto-trigger luôn `fast=true` và `agent_timeout<=35s`. Nếu vẫn timeout, chạy `panel_review` riêng hoặc gọi `auto_trigger` hẹp hơn với ít `changed_files`. |
+| `auto_trigger` warning `active goal ignored...` | `.harness_goal_state.json` còn active từ prompt cũ nhưng task mới không liên quan | Bình thường và an toàn: harness bỏ `goal_alignment` để không nhiễm context cũ. Nếu muốn tiếp tục goal cũ, prompt lại đúng goal đó hoặc xem `goal_runner_control(action="status")`; nếu muốn dọn hẳn, complete/cancel goal bằng tool goal tương ứng. |
+| `secret_scanner` báo secret trong test/regex fixture | Test chứa token/PEM giả nhưng chưa đánh dấu allowlist gần dòng match | Gắn `# pragma: test-secret` cho fixture test hoặc `# pragma: allowlist secret` cho denylist/redaction literal. Không dùng marker cho secret thật trong config/source. |
 | `panel_review` kẹt stage synthesize | Synthesizer model timeout/retry, context quá lớn, hoặc HTTP call dưới OpenAI client không trả kịp | Synthesizer mặc định dùng `cx/gpt-5.4-mini` để tiết kiệm; panel reviewer tắt retry/spare nội bộ; Integrity synthesize cap bằng `HARNESS_PANEL_INTEGRITY_TIMEOUT` (default 75s), fail thì trả `degraded: true` + local dedup; MCP boundary còn bọc deadline riêng để tránh timeout trắng 300s |
 | `visual_reviewer` fail browser | Chưa cài Chromium | `python -m playwright install chromium` |
 | Static index chậm/lỗi native package | `tree-sitter-languages` chưa cài đúng env | `python -m pip install -r requirements.txt` bằng cùng Python đã đăng ký MCP |
@@ -776,7 +830,7 @@ Agent Harness có 3 lớp tách biệt:
 
 | Lớp | Mục đích | File/cấu hình |
 |---|---|---|
-| MCP server | Cho agent chính gọi được 105 tools | `mcp_server.py` qua MCP config |
+| MCP server | Cho agent chính gọi được 108 tools | `mcp_server.py` qua MCP config |
 | Memory/rules | Dạy agent chính khi nào phải gọi tool | `CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, `.cursor/rules`, ... |
 | Knowledge wiki | Kiến thức domain dùng chung khi tool chạy | `~/.claude/llmwiki/` + `<project>/llmwiki/` |
 
@@ -818,11 +872,11 @@ command = "python"
 args = [ "C:/path/to/harness/mcp_server.py" ]
 ```
 
-Cursor/Windsurf/generic MCP clients dùng cùng server command/path ở trên. Nếu một agent chính không hỗ trợ MCP thì không gọi trực tiếp được 105 tools; cần wrapper/bridge riêng.
+Cursor/Windsurf/generic MCP clients dùng cùng server command/path ở trên. Nếu một agent chính không hỗ trợ MCP thì không gọi trực tiếp được 108 tools; cần wrapper/bridge riêng.
 
 #### Memory/rules tối thiểu cho agent khác
 
-Không cần copy schema của 105 tools vào rules file. Tool schema nằm trong `mcp_server.py -> list_tools()`. Rules chỉ cần policy gọi tool:
+Không cần copy schema của 108 tools vào rules file. Tool schema nằm trong `mcp_server.py -> list_tools()`. Rules chỉ cần policy gọi tool:
 
 ```md
 # Agent Harness Usage
@@ -901,7 +955,7 @@ Rules file chỉ có tác dụng nếu agent chính thật sự nạp nó vào c
 
 #### Agent không hỗ trợ MCP thì dùng bridge/wrapper
 
-Nếu agent chính không support MCP, nó không thể gọi trực tiếp 105 tools. Có 3 hướng:
+Nếu agent chính không support MCP, nó không thể gọi trực tiếp 108 tools. Có 3 hướng:
 
 | Hướng | Khi dùng | Cách làm |
 |---|---|---|
@@ -1696,7 +1750,7 @@ for _fam, _type, _proto, _canon, sockaddr in infos:
     if ip.is_private or ip.is_loopback or ip.is_link_local ...:
         return f"URL tới địa chỉ nội bộ: {ip}"
 ```
-Cap cứng: `requests_count ≤ 1000`, `concurrency ≤ 50`. Trả p50/p95/p99 latency.
+Cap cứng: `requests_count ≤ 1000`, `concurrency ≤ 50`. Trả p50/p95/p99 latency. Tool không monkey-patch `socket.getaddrinfo` trong process MCP; HTTP hostname được đổi sang IP đã validate và giữ `Host` header, còn HTTPS hostname fail-closed để tránh SNI/cert/DNS pinning sai. Muốn load test HTTPS ổn định thì dùng IP literal hoặc endpoint test rõ ràng.
 
 #### C. `complexity_analyzer` — AST cyclomatic
 Visitor đếm `if/for/while/BoolOp/IfExp/comprehension` mỗi function, flag hotspot > threshold (default 10, castable từ string).
@@ -2246,13 +2300,13 @@ Các tool được khai báo trong Claude/Codex/Gemini thông qua `merge_setting
 
 ---
 
-### Kỹ thuật 22: Phân Vai 12 Model — 105 MCP Tools, Lifecycle + Auto-Pilot + Auto-Watch + Coordination
+### Kỹ thuật 22: Phân Vai 12 Model — 108 MCP Tools, Lifecycle + Auto-Pilot + Auto-Watch + Coordination
 
 * **Tệp mã nguồn:** [agents.py](agents.py) — `AgentRole`, `ROLE_TIMEOUTS`; [mcp_server.py](mcp_server.py) — `list_tools()`, `AGENT_INFO`; [tools/lifecycle.py](tools/lifecycle.py) — `tool_lifecycle` + `preflight_trigger`; [tools/coordination.py](tools/coordination.py) — cross-session heartbeat/lease/conflict; [tools/auto.py](tools/auto.py) — `auto_trigger`; [auto_watch.py](auto_watch.py) — watcher tự chạy.
 
 #### Tổng quan phân vai
 
-Hệ thống có **107 MCP tools**: lifecycle routing (`tool_lifecycle`, `preflight_trigger`), 10 tool cross-session coordination (`session_heartbeat`, `claim_files`, `conflict_check`, v.v.), goal autopilot, goal supervisor, direct `goal_runner`, ops/self-check layer, CRG-lite `graph_minimal_context`/`review_context_graph`/`graph_health`, ECC-inspired `install_manifest`/`adapter_parity_doctor`/`mcp_inventory`/`context_budget`, deprecated `router_quota_status` compatibility shim, `prod_readiness_gate`, lesson curator, distilled `integration_router`, `workflow_router`, MCP BA gates (`ba_discovery`, `market_research_advisor`), `bug_repro_guard`, `ui_skill_router`, `hallmark_bridge`, `speckit_bridge`, `scope_creep_detector`, optional `office_bridge`, 7 tool gọi LLM, static/static-first analyzers, và `auto_trigger` để fan-out hậu kiểm sau edit. Mặc định Auto-Pilot chạy static-first với `HARNESS_STATIC_LLM=0` và `HARNESS_AUTO_LLM=0`; scanner vẫn trả kết quả tĩnh, còn 9Router enrichment là opt-in.
+Hệ thống có **108 MCP tools**: lifecycle routing (`tool_lifecycle`, `preflight_trigger`), 10 tool cross-session coordination (`session_heartbeat`, `claim_files`, `conflict_check`, v.v.), MCP stale process janitor (`mcp_process_janitor`), goal autopilot, goal supervisor, direct `goal_runner`, ops/self-check layer, CRG-lite `graph_minimal_context`/`review_context_graph`/`graph_health`, ECC-inspired `install_manifest`/`adapter_parity_doctor`/`mcp_inventory`/`context_budget`, deprecated `router_quota_status` compatibility shim, `prod_readiness_gate`, lesson curator, distilled `integration_router`, `workflow_router`, MCP BA gates (`ba_discovery`, `market_research_advisor`), `bug_repro_guard`, `ui_skill_router`, `hallmark_bridge`, `speckit_bridge`, `scope_creep_detector`, optional `office_bridge`, 7 tool gọi LLM, static/static-first analyzers, và `auto_trigger` để fan-out hậu kiểm sau edit. Mặc định Auto-Pilot chạy static-first với `HARNESS_STATIC_LLM=0` và `HARNESS_AUTO_LLM=0`; scanner vẫn trả kết quả tĩnh, còn 9Router enrichment là opt-in.
 
 #### Tool Lifecycle
 
@@ -2274,7 +2328,7 @@ Hệ thống có **107 MCP tools**: lifecycle routing (`tool_lifecycle`, `prefli
 
 #### Cross-Session Coordinator
 
-Coordinator dùng SQLite WAL và **không gọi 9Router**. DB mặc định là global `%USERPROFILE%\.agent-harness\coordination.db`, nhưng mọi session/lease/conflict đều scope theo `workspace_id = repo root + git branch`, nên nhiều repo không bị gộp thành một. Repo A claim `same.py` không block repo B cũng có `same.py`; smoke test có case riêng để giữ behavior này. Nếu muốn mỗi repo có DB riêng vật lý, set `HARNESS_COORDINATION_DB_MODE=repo` để dùng `.harness/coordination.db`.
+Coordinator dùng SQLite WAL và **không gọi 9Router**. Config/profile vẫn global, nhưng DB mặc định được shard theo `workspace_id = repo root + git branch` tại `%USERPROFILE%\.agent-harness\coordination\<workspace_id>.db`, nên nhiều repo không bị gộp thành một và cũng không tranh cùng một SQLite lock. Repo A claim `same.py` không block repo B cũng có `same.py`; smoke test có case riêng để giữ behavior này. Nếu muốn DB nằm trong repo, set `HARNESS_COORDINATION_DB_MODE=repo` để dùng `.harness/coordination.db`; nếu cần behavior legacy một DB global, set `HARNESS_COORDINATION_DB_MODE=global`. SQLite wait cap mặc định là `HARNESS_COORDINATION_BUSY_TIMEOUT_MS=1500` để hook/panel không treo lâu nếu session khác đang giữ DB; `coordination_status` sẽ fallback `degraded_readonly` bằng snapshot read-only khi cleanup/write lock bận.
 
 Luồng tự động:
 
@@ -2371,7 +2425,7 @@ Các tool nền vẫn chạy Python/subprocess trước. Riêng 5 gap tools mớ
 | Index/wiki | `index_codebase`, `semantic_search`, `review_context_graph`, `graph_minimal_context`, `graph_health`, `wiki_ingest`, `wiki_query`, `wiki_lint` |
 | Dev | `run_in_sandbox`, `finops_stats`, `list_agents`, `schema_drift`, `devops_pipeline`, `incremental_refactor_guard` |
 
-`load_tester` mặc định chỉ nhận public IP literal để tránh DNS rebinding/SSRF và chạy với `trust_env=false` để không ăn nhầm `HTTP_PROXY`/`HTTPS_PROXY`. Chỉ bật `HARNESS_LOAD_TEST_ALLOW_DNS=1` khi thật sự cần test hostname public.
+`load_tester` mặc định chỉ nhận public IP literal để tránh DNS rebinding/SSRF và chạy với `trust_env=false` để không ăn nhầm `HTTP_PROXY`/`HTTPS_PROXY`. Chỉ bật `HARNESS_LOAD_TEST_ALLOW_DNS=1` khi thật sự cần test hostname public; flag này chỉ cho phép resolve/validate public DNS, không bật monkey-patch DNS toàn process. HTTPS hostname vẫn fail-closed, HTTP hostname được pin sang IP đã validate kèm `Host` header.
 
 #### Nguyên tắc rút ra
 
@@ -2528,7 +2582,7 @@ Nếu thiếu, tool vẫn fallback static analysis nhưng warning sẽ chỉ rõ
 
 #### Smoke test hiện tại
 
-`smoke_test.py` kiểm 107 MCP tools, resources/templates handshake, lifecycle/preflight routing, BA discovery/research gates cho prompt mơ hồ-vs-đã-rõ, cross-session coordinator heartbeat/claim/conflict/final strictness và repo A/B isolation, lazy rules auto-merge stamp/idempotency, MCP hot-reload module theo mtime/content hash, sandbox Windows + `returncode`, runtime workspace cho `_run_cmd_safe`, panel cache/FinOps path isolation, lesson memory auto-inject, lesson curator + Cangjie-style quality gate, global procedure lesson cross-project, CRG-lite graph review tools, edit batch attribution (`batch_id`, `diff_hash`, `failed_tools`), internal orchestrator tự chạy trong `auto_trigger` và `prod_readiness_gate`, auto_trigger max tự bound check để tránh MCP timeout, benchmark subprocess, Unicode-safe fix/debug output, Auto-Pilot trigger, Direct goal runner dry-run, ops tools, quota compatibility shim, distilled integration/workflow/UI router bridges, OfficeCLI bridge, scope-creep guard, Production readiness gate (`mode`, `since_commit`, `ask_user`, `fix_required`), 5 gap tools mới ở `mode=safe`, Auto-Watch global registry detect/ignore/lock/log-redaction, ask_codebase JSON unwrap + fallback citation/context_pack/model_attempts, 5 unsafe tools chạy trong workspace cô lập (`wiki_ingest`, `doc_sync`, `auto_tester`, `security_autofix`, `mutation_tester`), `api_contract_tester` static fallback không trả code rỗng khi LLM timeout, timeout/fallback rõ cho `dependency_upgrader`, quality parser, goal supervisor enum, devops/security scanners, swarm state machine, và các tool quality. Scratch file chạy trong `.harness_smoke/` và tự cleanup; `doc_sync` chạy trên workspace tạm nên không append README thật.
+`smoke_test.py` kiểm 108 MCP tools, resources/templates handshake, lifecycle/preflight routing, BA discovery/research gates cho prompt mơ hồ-vs-đã-rõ, cross-session coordinator heartbeat/claim/conflict/final strictness và repo A/B isolation, MCP stale process janitor dry-run/planner, lazy rules auto-merge stamp/idempotency, MCP hot-reload module theo mtime/content hash, sandbox Windows + `returncode`, runtime workspace cho `_run_cmd_safe`, panel cache/FinOps path isolation, lesson memory auto-inject, lesson curator + Cangjie-style quality gate, global procedure lesson cross-project, CRG-lite graph review tools, edit batch attribution (`batch_id`, `diff_hash`, `failed_tools`), internal orchestrator tự chạy trong `auto_trigger` và `prod_readiness_gate`, auto_trigger max tự bound check để tránh MCP timeout, benchmark subprocess, Unicode-safe fix/debug output, Auto-Pilot trigger, Direct goal runner dry-run, ops tools, quota compatibility shim, distilled integration/workflow/UI router bridges, OfficeCLI bridge, scope-creep guard, Production readiness gate (`mode`, `since_commit`, `ask_user`, `fix_required`), 5 gap tools mới ở `mode=safe`, Auto-Watch global registry detect/ignore/lock/log-redaction, ask_codebase JSON unwrap + fallback citation/context_pack/model_attempts, 5 unsafe tools chạy trong workspace cô lập (`wiki_ingest`, `doc_sync`, `auto_tester`, `security_autofix`, `mutation_tester`), `api_contract_tester` static fallback không trả code rỗng khi LLM timeout, timeout/fallback rõ cho `dependency_upgrader`, quality parser, goal supervisor enum, devops/security scanners, swarm state machine, và các tool quality. Scratch file chạy trong `.harness_smoke/` và tự cleanup; `doc_sync` chạy trên workspace tạm nên không append README thật.
 
 Kết quả mong muốn:
 

@@ -1,0 +1,57 @@
+name: Harness Smoke
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Compile Python sources
+        run: python -m compileall -q agents.py config.py mcp_server.py runtime_flags.py harness_hook.py support_tools.py auto_watch.py tools smoke_test.py
+
+      - name: Static harness health
+        shell: pwsh
+        run: |
+          $env:HARNESS_LLM_ENABLED = "0"
+          $env:HARNESS_AUTO_LLM = "0"
+          $env:HARNESS_STATIC_LLM = "0"
+          $env:PYTHONIOENCODING = "utf-8"
+          @'
+          import asyncio
+          import mcp_server
+          import support_tools as st
+
+          async def main():
+              tools = await mcp_server.list_tools()
+              assert len(tools) >= 100, len(tools)
+              doctor = await st.harness_doctor()
+              assert doctor.get("ready") is True, doctor
+              parity = await st.env_parity_checker()
+              assert parity.get("ok") is True, parity
+              secrets = await st.secret_scanner(paths=[".env.example", "tools", "mcp_server.py"])
+              assert secrets.get("findings_count", 0) == 0, secrets
+
+          asyncio.run(main())
+          '@ | python -
