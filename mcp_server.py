@@ -1990,6 +1990,20 @@ def _mcp_conflict_check_timeout() -> float:
     return min(30.0, max(0.1, configured))
 
 
+def _mcp_harness_doctor_timeout() -> float:
+    try:
+        configured = float(os.getenv("HARNESS_MCP_HARNESS_DOCTOR_TIMEOUT", "30"))
+    except (TypeError, ValueError):
+        configured = 30.0
+    if not math.isfinite(configured) or configured <= 0:
+        configured = 30.0
+    return min(90.0, max(0.01, configured))
+
+
+def _format_timeout_seconds(timeout_s: float) -> str:
+    return f"{timeout_s:.2f}s" if timeout_s < 1 else f"{timeout_s:.0f}s"
+
+
 def _nonempty_str_list(value) -> bool:
     return isinstance(value, list) and bool(value) and all(isinstance(item, str) and item.strip() for item in value)
 
@@ -2314,15 +2328,27 @@ def _kick_mcp_process_janitor(reason: str, tool_context: contextvars.Context | N
     async def _run_janitor() -> None:
         global _MCP_JANITOR_INFLIGHT
         try:
-            allow_kill = bool_flag("HARNESS_ALLOW_MCP_JANITOR_KILL", False, root=root)
-            result = await asyncio.to_thread(st.mcp_process_janitor, dry_run=not allow_kill, root=root)
+            allow_global_kill = bool_flag("HARNESS_ALLOW_MCP_JANITOR_KILL", False, root=root)
+            allow_local_auto_kill = bool_flag("HARNESS_MCP_JANITOR_AUTO_KILL", True, root=root)
+            dry_run = not (allow_global_kill or allow_local_auto_kill)
+            kill_scope = "all" if allow_global_kill else "current_install"
+            result = await asyncio.to_thread(
+                st.mcp_process_janitor,
+                dry_run=dry_run,
+                root=root,
+                kill_scope=kill_scope,
+            )
             killed = result.get("killed", []) if isinstance(result, dict) else []
             killed_ok = [item for item in killed if isinstance(item, dict) and item.get("ok")]
             candidates = result.get("candidate_count", 0) if isinstance(result, dict) else 0
             if killed_ok:
-                _log.warning("MCP process janitor killed %s stale process(es) for %s: %s", len(killed_ok), root, killed_ok)
+                _log.warning(
+                    "MCP process janitor killed %s stale process(es) for %s scope=%s: %s",
+                    len(killed_ok), root, kill_scope, killed_ok,
+                )
             elif candidates:
-                suffix = "" if allow_kill else "; destructive cleanup disabled"
+                skipped = len(result.get("skipped_by_scope", []) or []) if isinstance(result, dict) else 0
+                suffix = f"; skipped_by_scope={skipped}" if skipped else ("; destructive cleanup disabled" if dry_run else "")
                 _log.info("MCP process janitor found %s candidate(s) for %s during %s%s", candidates, root, reason, suffix)
         except Exception as exc:
             _log.debug("MCP process janitor skipped during %s: %s", reason, exc)
@@ -3093,6 +3119,8 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
                 value = args.get(key)
                 if value is None:
                     return None, None
+                if isinstance(value, bool):
+                    return None, f"{key} must be an integer"
                 try:
                     parsed = int(value)
                 except (TypeError, ValueError):
@@ -3181,7 +3209,22 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
             ))
 
         if name == "harness_doctor":
-            return _json_response(await st.harness_doctor())
+            doctor_timeout = _mcp_harness_doctor_timeout()
+            try:
+                return _json_response(await asyncio.wait_for(st.harness_doctor(), timeout=doctor_timeout))
+            except asyncio.TimeoutError:
+                return _json_response({
+                    "status": "degraded",
+                    "ready": False,
+                    "error": "harness_doctor_mcp_timeout",
+                    "summary": f"harness_doctor exceeded MCP deadline ({_format_timeout_seconds(doctor_timeout)}); returning controlled timeout before the client hangs.",
+                    "timeout": True,
+                    "timeout_seconds": doctor_timeout,
+                    "checks": {},
+                    "problems": [
+                        "harness_doctor timed out at the MCP boundary; run adapter_parity_doctor and mcp_process_janitor separately to locate the slow branch.",
+                    ],
+                })
 
         if name == "lesson_curator":
             promote, promote_error = _parse_bool_arg(args, "promote", True)

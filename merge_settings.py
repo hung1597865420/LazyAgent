@@ -20,7 +20,7 @@ GEMINI_MARKER = "<!-- agent-harness -->"
 CODEX_PROFILE_MARKER = "<!-- agent-harness-runtime-profile-policy -->"
 HOOK_ID = "agent-harness-panel-reminder"
 LESSON_HOOK_ID = "agent-harness-lesson-recorder"
-RULES_VERSION = "2026-07-27-all-agent-lifecycle-diagnostics-r3"
+RULES_VERSION = "2026-07-29-silent-smart-docs-gate-r1"
 RULES_STAMP_FILE = ".harness_rules_version"
 
 
@@ -133,8 +133,28 @@ def installed_rules_version(claude_dir: Path | None = None, home: Path | None = 
         return None
 
 
+def _managed_file_has(path: Path, marker: str, required_snippets: tuple[str, ...]) -> bool:
+    try:
+        content = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return marker in content and all(snippet in content for snippet in required_snippets)
+
+
+def _managed_rules_outputs_current(home: Path | None = None) -> bool:
+    root_home = _home_dir(home)
+    shared = (SHARED_AGENT_RULE_SOURCE, "Docs-gate chạy `silent_smart`")
+    checks = (
+        (root_home / ".claude" / "CLAUDE.md", CLAUDE_MARKER, shared),
+        (root_home / ".gemini" / "GEMINI.md", GEMINI_MARKER, shared),
+        (root_home / ".codex" / "AGENTS.md", CODEX_PROFILE_MARKER, shared),
+        (root_home / "AGENTS.md", CODEX_PROFILE_MARKER, shared),
+    )
+    return all(_managed_file_has(path, marker, snippets) for path, marker, snippets in checks)
+
+
 def needs_update(claude_dir: Path | None = None, home: Path | None = None) -> bool:
-    return installed_rules_version(claude_dir, home) != RULES_VERSION
+    return installed_rules_version(claude_dir, home) != RULES_VERSION or not _managed_rules_outputs_current(home)
 
 
 def mark_rules_merged(claude_dir: Path | None = None, home: Path | None = None) -> None:
@@ -235,6 +255,7 @@ COMMON_AUTO_PILOT_RULES = """\
 - Ưu tiên next_action từ `goal_supervisor`: `continue_part` = code tiếp part hiện tại; `run_check` = gọi lại `auto_trigger`/goal check sau khi sửa; `run_final` = gọi `goal_autopilot(mode="complete", ...)`; `blocked_ask_user` = dừng và hỏi user quyết định; `complete` = được báo hoàn thành.
 - Sau mọi batch Edit/Write đáng kể, gọi `auto_trigger` với `changed_files`, `task`, `stage="post_edit"`, `mode="<safe|max theo profile>"`. Tool này tự chạy static/risk checks theo context; không dùng nó thay BA/preflight.
 - `auto_watch` chỉ được xem là `background_watch`: hậu kiểm post-edit safe/static sau debounce. Watcher không được gọi BA/market research/ask_codebase/consult/alt_implementation/panel_review/goal_runner, không tự bật LLM, không tự nâng safe lên max, và không thay thế `preflight_trigger`.
+- Docs-gate chạy `silent_smart`: chỉ tự ghi backlog hoặc tự cập nhật docs nhẹ khi thật sự phù hợp; không phát prompt maintenance hay hỏi user xác nhận. Prompt ngắn kiểu `check`, `ok`, `push git` phải bị skip. Doc-agent nặng chỉ được defer vào backlog trừ khi user yêu cầu rõ.
 - Trước khi báo hoàn thành, nếu có active goal thì gọi `goal_supervisor(...)` trước; chỉ gọi `goal_autopilot(mode="complete", changed_files=[...], diff="<nếu có>", context="<summary>")` khi supervisor trả `run_final`, và chỉ báo xong khi supervisor trả `complete`. Nếu không có active goal, gọi `auto_trigger(stage="final", mode="<safe|max theo profile>")` hoặc `panel_review` một lần cho toàn bộ batch.
 """
 
@@ -270,7 +291,7 @@ Có MCP server `agent-harness` (12 model trên 9Router Proxy) hỗ trợ coding.
 - Khi user hỏi deploy/release/production-ready hoặc trước khi nói "sẵn sàng lên prod": gọi `mcp__agent-harness__prod_readiness_gate(changed_files=[...], task="<prompt>", mode="<safe|max theo profile/yêu cầu release>")`. Chỉ được claim prod-ready khi verdict là `ready_to_deploy`; `deploy_then_verify` cần nói rõ bước verify sau deploy; `fix_required` thì sửa rồi chạy lại; `blocked_needs_user` thì hỏi user; `rollback_required` thì dừng deploy/rollback nếu đã deploy.
 - Trước khi báo hoàn thành, nếu có active goal thì gọi `goal_supervisor(...)` trước; chỉ gọi `goal_autopilot(mode="complete", changed_files=[...], diff="<nếu có>", context="<summary>")` khi supervisor trả `run_final`, và chỉ báo xong khi supervisor trả `complete`. Nếu không có active goal, gọi `mcp__agent-harness__auto_trigger` với `stage="final"`, `mode="<safe|max theo profile>"` cho toàn bộ files đã sửa trong batch. Nếu `auto_trigger` đã chạy `panel_review` trên batch cuối thì không gọi `panel_review` riêng lần nữa.
 - Goal progress summary được harness tự prepend vào context của `consult`/`panel_review`/`ask_codebase`/checks liên quan: `Goal: X | Part N/M | Last verdict: ... | Blockers: ... | Next: ...`.
-- Docs-gate chỉ được tự ghi backlog hoặc tự cập nhật docs nhẹ khi phù hợp; TUYỆT ĐỐI không hỏi user kiểu "có muốn bổ sung tài liệu cho 5 prompt vừa rồi không?". User chỉ gõ prompt chính, không bị ngắt bởi maintenance docs.
+- Docs-gate chạy `silent_smart`: chỉ tự ghi backlog hoặc tự cập nhật docs nhẹ khi thật sự phù hợp; không phát prompt maintenance hay hỏi user xác nhận. Prompt ngắn kiểu `check`, `ok`, `push git` phải bị skip. Doc-agent nặng chỉ được defer vào backlog trừ khi user yêu cầu rõ.
 - Không gửi `.env` thật vào `panel_review`; `auto_trigger` sẽ tự lọc `.env` khỏi review LLM và dùng secret/config scanners thay thế.
 - Chỉ bỏ qua Auto-Pilot khi user nói rõ "khỏi review", "nhanh thôi", hoặc task chỉ sửa docs/comment/format dưới ~10 dòng.
 
@@ -1065,7 +1086,7 @@ Có MCP server `agent-harness` (12 model trên 9Router Proxy) hỗ trợ coding.
 - Khi user hỏi deploy/release/production-ready hoặc trước khi nói "sẵn sàng lên prod": gọi `prod_readiness_gate(changed_files=[...], task="<prompt>", mode="<safe|max theo profile/yêu cầu release>")`. Chỉ được claim prod-ready khi verdict là `ready_to_deploy`; `deploy_then_verify` cần nói rõ bước verify sau deploy; `fix_required` thì sửa rồi chạy lại; `blocked_needs_user` thì hỏi user; `rollback_required` thì dừng deploy/rollback nếu đã deploy.
 - Trước khi báo hoàn thành, nếu có active goal thì gọi `goal_supervisor(...)` trước; chỉ gọi `goal_autopilot(mode="complete", changed_files=[...], diff="<nếu có>", context="<summary>")` khi supervisor trả `run_final`, và chỉ báo xong khi supervisor trả `complete`. Nếu không có active goal, gọi lại `auto_trigger` với `stage="final"`, `mode="<safe|max theo profile>"` cho toàn bộ files đã sửa trong batch. Nếu `auto_trigger` đã chạy `panel_review` trên batch cuối thì không gọi `panel_review` riêng lần nữa.
 - Goal progress summary được harness tự prepend vào context của `consult`/`panel_review`/`ask_codebase`/checks liên quan: `Goal: X | Part N/M | Last verdict: ... | Blockers: ... | Next: ...`.
-- Docs-gate chỉ được tự ghi backlog hoặc tự cập nhật docs nhẹ khi phù hợp; TUYỆT ĐỐI không hỏi user kiểu "có muốn bổ sung tài liệu cho 5 prompt vừa rồi không?". User chỉ gõ prompt chính, không bị ngắt bởi maintenance docs.
+- Docs-gate chạy `silent_smart`: chỉ tự ghi backlog hoặc tự cập nhật docs nhẹ khi thật sự phù hợp; không phát prompt maintenance hay hỏi user xác nhận. Prompt ngắn kiểu `check`, `ok`, `push git` phải bị skip. Doc-agent nặng chỉ được defer vào backlog trừ khi user yêu cầu rõ.
 - Không gửi `.env` thật vào `panel_review`; `auto_trigger` tự lọc `.env` khỏi review LLM và dùng secret/config scanners thay thế.
 - Chỉ bỏ qua Auto-Pilot khi user nói rõ "khỏi review", "nhanh thôi", hoặc task chỉ sửa docs/comment/format dưới ~10 dòng.
 

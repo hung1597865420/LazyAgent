@@ -12,6 +12,6 @@ Panel không tìm thấy issue nào.
 ## Chi tiết cuộc họp Panel
 | Agent Role | Model sử dụng | Trạng thái | Thời gian phản hồi |
 | :--- | :--- | :--- | :--- |
-| REVIEWER | cx/gpt-5.5-review | ✅ | 10.29s |
-| SECURITY | cx/gpt-5.5-review | ✅ | 10.40s |
-| TESTER | cx/gpt-5.5 | ✅ | 13.73s |
+| REVIEWER | cx/gpt-5.5-review | ✅ | 9.06s |
+| SECURITY | cx/gpt-5.5-review | ✅ | 7.82s |
+| TESTER | cx/gpt-5.5 | ✅ | 18.66s |

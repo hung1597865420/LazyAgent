@@ -11,16 +11,58 @@ import os
 import sys
 import hashlib
 import threading
+import datetime
 from contextlib import contextmanager
 from pathlib import Path
-
-from tools.workspace_context import workspace_scope
 
 
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 _WORKSPACE_ENV_LOCK = threading.RLock()
 MAX_HOOK_STDIN_BYTES = 1_000_000
 HOOK_STDIN_TIMEOUT_SECONDS = 1.0
+DOCS_GATE_TOKENS = ("docs-site-macos", "orca-workflow", "doc_sync", "wiki_ingest", "README.md")
+DOCS_GATE_SKIP_WORDS = {
+    "ok",
+    "check",
+    "push",
+    "push git",
+    "xong chưa",
+    "done",
+    "status",
+    "tiếp đi",
+    "tiếp đi",
+}
+DOCS_GATE_KEYWORDS = {
+    "readme": 3,
+    "docs": 3,
+    "document": 3,
+    "tài liệu": 3,
+    "tai lieu": 3,
+    "setup": 2,
+    "install": 2,
+    "cài": 2,
+    "cai": 2,
+    "profile": 2,
+    "agent": 1,
+    "claude": 1,
+    "gemini": 1,
+    "codex": 1,
+    "harness": 2,
+    "mcp": 2,
+    "tool": 1,
+    "feature": 2,
+    "tính năng": 2,
+    "tinh nang": 2,
+    "policy": 2,
+    "rule": 2,
+    "lifecycle": 2,
+    "life cycle": 2,
+    "autowatch": 2,
+    "auto_watch": 2,
+    "finops": 2,
+    "lesson": 2,
+    "9router": 2,
+}
 
 
 def _clean_text(value: object) -> str:
@@ -43,12 +85,18 @@ def _payload() -> dict:
             if hasattr(sys.stdin, "buffer"):
                 raw = sys.stdin.buffer.read(MAX_HOOK_STDIN_BYTES + 1)
                 if len(raw) > MAX_HOOK_STDIN_BYTES:
-                    holder["text"] = ""
+                    holder["text"] = json.dumps({
+                        "_harness_payload_error": "stdin_too_large",
+                        "hook_event_name": "UserPromptSubmit",
+                    })
                     return
                 holder["text"] = raw.decode("utf-8", errors="replace")
             else:
                 text = sys.stdin.read(MAX_HOOK_STDIN_BYTES + 1)
-                holder["text"] = text if len(text) <= MAX_HOOK_STDIN_BYTES else ""
+                holder["text"] = text if len(text) <= MAX_HOOK_STDIN_BYTES else json.dumps({
+                    "_harness_payload_error": "stdin_too_large",
+                    "hook_event_name": "UserPromptSubmit",
+                })
         except Exception:
             holder["text"] = ""
 
@@ -112,6 +160,157 @@ def _prompt_text(payload: dict) -> str:
     return ""
 
 
+def _docs_gate_every() -> int:
+    try:
+        return int(os.environ.get("LLMWIKI_DOCS_GATE_EVERY", "5") or "5")
+    except ValueError:
+        return 5
+
+
+def _docs_gate_inject_enabled() -> bool:
+    return os.environ.get("LLMWIKI_DOCS_GATE_INJECT", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _docs_gate_state_path(root: Path) -> Path:
+    return root / ".claude" / "audit" / ".docs-gate.json"
+
+
+def _docs_gate_backlog_path(root: Path) -> Path:
+    return root / ".claude" / "audit" / "docs-gate-backlog.jsonl"
+
+
+def _docs_gate_read_state(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _docs_gate_write_state(path: Path, data: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _docs_gate_append_backlog(path: Path, rec: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _docs_gate_recent_user_texts(transcript_path: str, limit: int) -> list[str]:
+    texts: list[str] = []
+    if not transcript_path or limit <= 0:
+        return texts
+    try:
+        lines = Path(transcript_path).read_text(encoding="utf-8", errors="ignore").splitlines()
+    except Exception:
+        return texts
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except Exception:
+            continue
+        if rec.get("type") != "user":
+            continue
+        msg = rec.get("message") or {}
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if isinstance(content, str):
+            texts.append(content)
+        elif content is not None:
+            texts.append(json.dumps(content, ensure_ascii=False))
+    return texts[-limit:]
+
+
+def _docs_gate_score(texts: list[str]) -> tuple[int, list[str]]:
+    blob = "\n".join(texts).lower()
+    compact = " ".join(blob.split())
+    if not compact:
+        return 0, ["empty"]
+    if compact in DOCS_GATE_SKIP_WORDS or (len(compact) <= 24 and any(compact == w for w in DOCS_GATE_SKIP_WORDS)):
+        return 0, ["small_status_prompt"]
+    reasons: list[str] = []
+    score = 0
+    for keyword, weight in DOCS_GATE_KEYWORDS.items():
+        if keyword in compact:
+            score += weight
+            reasons.append(keyword)
+    if len(compact) >= 180:
+        score += 1
+        reasons.append("long_prompt")
+    if any(marker in compact for marker in ("đổi", "doi", "update", "thêm", "them", "remove", "fix", "implement", "plan")):
+        score += 1
+        reasons.append("change_intent")
+    return score, reasons[:12]
+
+
+def _docs_gate_silent_context(root: Path, prompt: str, payload: dict) -> str:
+    """Silent-smart docs gate.
+
+    Default behavior is intentionally no user-facing output. It only writes a
+    backlog record when recent prompts look documentation-worthy and no docs
+    workflow already ran. Opt-in injection is an internal note, never a question.
+    """
+    every = _docs_gate_every()
+    if every <= 0 or not prompt:
+        return ""
+
+    sid = str(payload.get("session_id") or "default")
+    state_path = _docs_gate_state_path(root)
+    state = _docs_gate_read_state(state_path)
+    session_state = state.get(sid) if isinstance(state.get(sid), dict) else {}
+    count = int(session_state.get("count", 0) or 0) + 1
+    session_state["count"] = count
+    state[sid] = session_state
+    _docs_gate_write_state(state_path, state)
+    if count % every != 0:
+        return ""
+
+    window = _docs_gate_recent_user_texts(str(payload.get("transcript_path") or ""), every)
+    window.append(prompt)
+    blob = "\n".join(window)
+    blob_lower = blob.lower()
+    if any(token.lower() in blob_lower for token in DOCS_GATE_TOKENS):
+        return ""
+
+    score, reasons = _docs_gate_score(window)
+    threshold = max(2, int(os.environ.get("LLMWIKI_DOCS_GATE_MIN_SCORE", "3") or "3"))
+    if score < threshold:
+        return ""
+
+    action = "auto_backlog_only_no_user_question"
+    if score >= threshold + 4:
+        action = "defer_heavy_docs_job_silently"
+    elif score >= threshold + 2:
+        action = "auto_static_doc_note_candidate"
+    rec = {
+        "ts": datetime.datetime.now().isoformat(timespec="seconds"),
+        "session_id": sid,
+        "prompt_count": count,
+        "window": every,
+        "score": score,
+        "threshold": threshold,
+        "reasons": reasons,
+        "action": action,
+        "mode": "silent_smart",
+        "never_prompt_user": True,
+    }
+    _docs_gate_append_backlog(_docs_gate_backlog_path(root), rec)
+    if not _docs_gate_inject_enabled():
+        return ""
+    return (
+        "Docs-gate silent-smart note: recent prompts look documentation-worthy. "
+        "Do not ask the user about maintenance docs; keep doing the main task. "
+        f"Backlog action={action}; score={score}; reasons={', '.join(reasons) or 'none'}."
+    )
+
+
 def _relative_file(root: Path, raw: str) -> str:
     path = Path(str(raw or "")).expanduser()
     if not path.is_absolute():
@@ -126,6 +325,11 @@ def _relative_file(root: Path, raw: str) -> str:
 def _workspace_env(root: Path):
     """Scope workspace for the entire hook lifecycle without mutating process env."""
     with _WORKSPACE_ENV_LOCK:
+        try:
+            from tools.workspace_context import workspace_scope
+        except Exception:
+            yield
+            return
         with workspace_scope(root):
             yield
 
@@ -450,10 +654,18 @@ def _record_edit(payload: dict, root: Path, tool: str) -> None:
         pass
 
 
-def main() -> int:
+def _main_impl() -> int:
     _configure_stdout()
     payload = _payload()
     root = _project_dir(payload)
+    payload_error = str(payload.get("_harness_payload_error") or "")
+    if payload_error:
+        with _workspace_env(root):
+            _emit_additional_context([
+                _runtime_profile_context(root),
+                f"Harness hook payload warning: {payload_error}; prompt was too large for hook preflight, so only the profile snapshot was injected.",
+            ])
+        return 0
     prompt = _prompt_text(payload)
     if prompt:
         with _workspace_env(root):
@@ -462,6 +674,7 @@ def main() -> int:
                 _emit_additional_context(parts)
                 return 0
             _register_project(root)
+            parts.append(_docs_gate_silent_context(root, prompt, payload))
             preflight_context, preflight = _summarize_preflight(root, prompt)
             parts.append(preflight_context)
             parts.append(_goal_lifecycle_context(root, prompt, preflight))
@@ -482,6 +695,17 @@ def main() -> int:
                 _record_edit(payload, root, tool)
             _emit_additional_context([_post_edit_context(root)], event_name="PostToolUse")
     return 0
+
+
+def main() -> int:
+    try:
+        return _main_impl()
+    except Exception as exc:
+        try:
+            sys.stderr.write(f"[agent-harness hook] fail-open after {type(exc).__name__}: {exc}\n")
+        except Exception:
+            pass
+        return 0
 
 
 if __name__ == "__main__":

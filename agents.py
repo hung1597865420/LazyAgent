@@ -5,6 +5,7 @@ Roles, models, system prompts + core LLM call (adaptive params, retry, fallback)
 import asyncio
 import concurrent.futures
 import contextlib
+import hashlib
 import json
 import logging
 import math
@@ -13,6 +14,7 @@ import random
 import re
 import sqlite3
 import contextvars
+import tempfile
 import threading
 import time
 import uuid
@@ -47,10 +49,15 @@ _RESPONSES_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
     thread_name_prefix="harness-resp",
 )
 _RESPONSES_SEM = threading.BoundedSemaphore(_RESPONSES_MAX_WORKERS)
+_RESPONSES_POOL_LOCK = threading.Lock()
+_RESPONSES_POOL_GENERATION = 0
+_RESPONSES_TIMEOUT_HISTORY: list[float] = []
+_RESPONSES_CIRCUIT_OPEN_UNTIL = 0.0
+_RESPONSES_ABANDONED_RUNNING = 0
 
 _FINOPS_LOCK = threading.RLock()
 
-def _finops_workspace_root() -> str:
+def _requested_finops_workspace_root() -> str:
     root = (os.getenv("CLAUDE_PROJECT_DIR") or "").strip()
     if not root:
         meta = os.getenv("ANTIGRAVITY_SOURCE_METADATA")
@@ -60,36 +67,118 @@ def _finops_workspace_root() -> str:
             except Exception:
                 root = ""
     root = root or (os.getenv("WORKSPACE_ROOT") or "").strip() or WORKSPACE_ROOT
-    root = os.path.abspath(root)
-    if os.path.isdir(root) and os.access(root, os.W_OK):
+    return os.path.abspath(root)
+
+
+def _trusted_finops_dir(root: str) -> str:
+    digest = hashlib.sha256(root.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
+    candidates = [
+        os.path.join(os.path.expanduser("~"), ".agent-harness", "finops", digest),
+        os.path.join(tempfile.gettempdir(), "agent-harness", "finops", digest),
+    ]
+    last_error: Exception | None = None
+    for base in candidates:
+        try:
+            os.makedirs(base, mode=0o700, exist_ok=True)
+            try:
+                os.chmod(base, 0o700)
+            except OSError:
+                pass
+            return base
+        except OSError as exc:
+            last_error = exc
+    raise OSError(f"cannot create FinOps state dir: {last_error}")
+
+
+def _path_within(parent: str, child: str) -> bool:
+    try:
+        return os.path.commonpath([os.path.abspath(parent), os.path.abspath(child)]) == os.path.abspath(parent)
+    except (OSError, ValueError):
+        return False
+
+
+def _workspace_finops_db_is_safe(root: str, db_path: str) -> tuple[bool, str]:
+    if not os.path.isdir(root):
+        return False, "workspace root is not a directory"
+    if not os.access(root, os.W_OK):
+        return False, "workspace root is not writable"
+    if os.path.islink(db_path):
+        return False, "workspace finops db path is a symlink"
+    try:
+        resolved_root = os.path.realpath(root)
+        resolved_db_parent = os.path.realpath(os.path.dirname(db_path))
+    except OSError as exc:
+        return False, f"workspace path resolve failed: {exc}"
+    if not _path_within(resolved_root, resolved_db_parent):
+        return False, "workspace finops db parent resolves outside workspace"
+    return True, ""
+
+
+def _finops_workspace_root() -> str:
+    root = _requested_finops_workspace_root()
+    if os.path.isdir(root):
         return root
     fallback = os.path.join(os.path.expanduser("~"), ".agent-harness")
-    os.makedirs(fallback, exist_ok=True)
-    _log.warning("FinOps workspace root invalid/unwritable: %s; using %s", root, fallback)
-    return fallback
+    try:
+        os.makedirs(fallback, exist_ok=True)
+    except OSError:
+        fallback = os.path.join(tempfile.gettempdir(), "agent-harness")
+        os.makedirs(fallback, exist_ok=True)
+    _log.warning("FinOps workspace root invalid: %s; using %s", root, fallback)
+    return os.path.abspath(fallback)
 
 
 def _finops_db_path() -> str:
-    return os.path.join(_finops_workspace_root(), ".harness_finops.db")
+    root = _finops_workspace_root()
+    return os.path.join(_trusted_finops_dir(root), ".harness_finops.db")
 
 def get_finops_db_path() -> str:
     return _finops_db_path()
 
-FINOPS_DB_PATH = _finops_db_path()
+def _initial_finops_db_path() -> str:
+    try:
+        return _finops_db_path()
+    except Exception as exc:
+        _log.warning("FinOps initial path unavailable; FinOps will retry lazily: %s", exc)
+        return ""
+
+
+FINOPS_DB_PATH = _initial_finops_db_path()
 current_run_id = contextvars.ContextVar("current_run_id", default="")
 
-def _connect_finops_db() -> sqlite3.Connection:
-    conn = sqlite3.connect(_finops_db_path(), timeout=30.0, check_same_thread=False)
+def _connect_finops_db(db_path: str | None = None) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path or _finops_db_path(), timeout=30.0, check_same_thread=False)
     conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
 @contextlib.contextmanager
-def _finops_file_lock():
-    lock_path = _finops_db_path() + ".lock"
+def _finops_file_lock(db_path: str):
+    lock_key = hashlib.sha256(db_path.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
+    lock_dir = os.path.join(os.path.expanduser("~"), ".agent-harness", "finops-locks")
+    os.makedirs(lock_dir, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(lock_dir, 0o700)
+    except OSError:
+        pass
+    lock_path = os.path.join(lock_dir, f"{lock_key}.lock")
     os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-    with open(lock_path, "a+b") as lock_file:
+    if os.path.islink(lock_path):
+        raise OSError(f"refusing symlink FinOps lock path: {lock_path}")
+    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        if os.path.islink(lock_path):
+            raise OSError(f"refusing symlink FinOps lock path: {lock_path}")
+        lock_file = os.fdopen(fd, "a+b")
+        fd = -1
+    except Exception:
+        os.close(fd)
+        raise
+    with lock_file:
         if os.name == "nt":
             import msvcrt
             for attempt in range(50):
@@ -115,9 +204,10 @@ def _finops_file_lock():
 
 def _with_finops_write(action):
     for attempt in range(5):
+        db_path = _finops_db_path()
         with _FINOPS_LOCK:
-            with _finops_file_lock():
-                conn = _connect_finops_db()
+            with _finops_file_lock(db_path):
+                conn = _connect_finops_db(db_path)
                 try:
                     conn.execute("BEGIN IMMEDIATE")
                     result = action(conn)
@@ -132,10 +222,9 @@ def _with_finops_write(action):
                 finally:
                     conn.close()
 
-def init_finops_db():
-    def _init(conn: sqlite3.Connection):
-        cursor = conn.cursor()
-        cursor.execute("""
+def _ensure_finops_schema(conn: sqlite3.Connection) -> None:
+    cursor = conn.cursor()
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS runs (
             run_id TEXT PRIMARY KEY,
             ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -144,7 +233,7 @@ def init_finops_db():
             total_cost REAL
         )
         """)
-        cursor.execute("""
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS steps (
             step_id TEXT PRIMARY KEY,
             run_id TEXT,
@@ -158,7 +247,10 @@ def init_finops_db():
             FOREIGN KEY(run_id) REFERENCES runs(run_id)
         )
         """)
-    _with_finops_write(_init)
+
+
+def init_finops_db():
+    _with_finops_write(_ensure_finops_schema)
 
 try:
     init_finops_db()
@@ -218,6 +310,7 @@ def log_step_to_db(run_id: str, agent_role: str, model: str, prompt_tokens: int,
     cost_usd = calculate_cost(model, prompt_tokens, completion_tokens)
     try:
         def _insert(conn: sqlite3.Connection):
+            _ensure_finops_schema(conn)
             conn.execute("""
                 INSERT OR IGNORE INTO runs (run_id, workflow_type, duration_ms, total_cost)
                 VALUES (?, ?, ?, ?)
@@ -235,13 +328,18 @@ def log_run_to_db(run_id: str, workflow_type: str, duration_ms: int):
         return
     try:
         def _insert(conn: sqlite3.Connection):
+            _ensure_finops_schema(conn)
             cursor = conn.cursor()
             cursor.execute("SELECT SUM(cost_usd) FROM steps WHERE run_id = ?", (run_id,))
             row = cursor.fetchone()
             total_cost = row[0] if row and row[0] is not None else 0.0
             cursor.execute("""
-                INSERT OR REPLACE INTO runs (run_id, workflow_type, duration_ms, total_cost)
+                INSERT INTO runs (run_id, workflow_type, duration_ms, total_cost)
                 VALUES (?, ?, ?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    workflow_type = excluded.workflow_type,
+                    duration_ms = excluded.duration_ms,
+                    total_cost = excluded.total_cost
             """, (run_id, workflow_type, duration_ms, total_cost))
         _with_finops_write(_insert)
     except Exception as e:
@@ -538,9 +636,68 @@ def _looks_like_model_unavailable(error: BaseException) -> bool:
 
 
 def _responses_queue_timeout(timeout: float) -> float:
+    return _normalize_response_timeout(timeout)
+
+
+def _responses_pool_snapshot() -> tuple[concurrent.futures.ThreadPoolExecutor, threading.BoundedSemaphore, int]:
+    with _RESPONSES_POOL_LOCK:
+        now = time.monotonic()
+        if _RESPONSES_ABANDONED_RUNNING >= _RESPONSES_MAX_WORKERS:
+            remaining = round(max(0.01, _RESPONSES_CIRCUIT_OPEN_UNTIL - now), 2)
+            raise _ResponsesTimeoutError(
+                f"responses_call circuit open with {_RESPONSES_ABANDONED_RUNNING} stuck workers"
+            )
+        if _RESPONSES_CIRCUIT_OPEN_UNTIL > now:
+            remaining = round(_RESPONSES_CIRCUIT_OPEN_UNTIL - now, 2)
+            raise _ResponsesTimeoutError(f"responses_call circuit open for {remaining}s after repeated timeouts")
+        return _RESPONSES_EXECUTOR, _RESPONSES_SEM, _RESPONSES_POOL_GENERATION
+
+
+def _note_abandoned_responses_worker() -> None:
+    global _RESPONSES_ABANDONED_RUNNING, _RESPONSES_CIRCUIT_OPEN_UNTIL
+    with _RESPONSES_POOL_LOCK:
+        _RESPONSES_ABANDONED_RUNNING += 1
+        if _RESPONSES_ABANDONED_RUNNING >= _RESPONSES_MAX_WORKERS:
+            _RESPONSES_CIRCUIT_OPEN_UNTIL = max(_RESPONSES_CIRCUIT_OPEN_UNTIL, time.monotonic() + 10.0)
+
+
+def _note_abandoned_responses_worker_done() -> None:
+    global _RESPONSES_ABANDONED_RUNNING
+    with _RESPONSES_POOL_LOCK:
+        _RESPONSES_ABANDONED_RUNNING = max(0, _RESPONSES_ABANDONED_RUNNING - 1)
+
+
+def _recycle_responses_pool_after_timeout(generation: int) -> None:
+    global _RESPONSES_EXECUTOR, _RESPONSES_SEM, _RESPONSES_POOL_GENERATION, _RESPONSES_CIRCUIT_OPEN_UNTIL
+    with _RESPONSES_POOL_LOCK:
+        if generation != _RESPONSES_POOL_GENERATION:
+            return
+        if _RESPONSES_ABANDONED_RUNNING > _RESPONSES_MAX_WORKERS:
+            _RESPONSES_CIRCUIT_OPEN_UNTIL = max(_RESPONSES_CIRCUIT_OPEN_UNTIL, time.monotonic() + 10.0)
+            return
+        old_executor = _RESPONSES_EXECUTOR
+        _RESPONSES_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+            max_workers=_RESPONSES_MAX_WORKERS,
+            thread_name_prefix="harness-resp",
+        )
+        _RESPONSES_SEM = threading.BoundedSemaphore(_RESPONSES_MAX_WORKERS)
+        _RESPONSES_POOL_GENERATION += 1
+        now = time.monotonic()
+        _RESPONSES_TIMEOUT_HISTORY.append(now)
+        del _RESPONSES_TIMEOUT_HISTORY[:-_RESPONSES_MAX_WORKERS]
+        recent = [item for item in _RESPONSES_TIMEOUT_HISTORY if now - item <= 30.0]
+        _RESPONSES_TIMEOUT_HISTORY[:] = recent
+        if len(recent) >= _RESPONSES_MAX_WORKERS:
+            _RESPONSES_CIRCUIT_OPEN_UNTIL = now + min(10.0, max(1.0, float(_RESPONSES_MAX_WORKERS)))
+    old_executor.shutdown(wait=False, cancel_futures=True)
+
+
+def _normalize_response_timeout(timeout: float) -> float:
     try:
         value = float(timeout)
     except (TypeError, ValueError):
+        value = 1.0
+    if not math.isfinite(value) or value <= 0:
         value = 1.0
     return max(0.01, value)
 
@@ -593,16 +750,93 @@ def _chat_call(
     if usage:
         prompt_tokens = getattr(usage, "prompt_tokens", None) or getattr(usage, "input_tokens", None) or getattr(usage, "input_token_count", 0)
         completion_tokens = getattr(usage, "completion_tokens", None) or getattr(usage, "output_tokens", None) or getattr(usage, "output_token_count", 0)
-    return (response.choices[0].message.content or ""), prompt_tokens, completion_tokens
+    choices = getattr(response, "choices", None)
+    if not choices:
+        raise ModelConfigurationError(f"Provider returned no chat choices for model {model!r}")
+    message = getattr(choices[0], "message", None)
+    if message is None or not hasattr(message, "content"):
+        raise ModelConfigurationError(f"Provider returned malformed chat choice for model {model!r}")
+    return (message.content or ""), prompt_tokens, completion_tokens
+
+
+def _responses_content_to_text(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict):
+                item_type = str(item.get("type") or "").strip().lower()
+                if item_type and item_type not in {"text", "input_text", "output_text"}:
+                    raise ValueError(f"Responses fallback supports text-only message content, got {item_type!r}")
+                text = item.get("text") or item.get("content") or item.get("input_text")
+                if text is not None:
+                    parts.append(str(text))
+            elif item is not None:
+                parts.append(str(item))
+        return "\n".join(part for part in parts if part)
+    if isinstance(content, dict):
+        item_type = str(content.get("type") or "").strip().lower()
+        if item_type and item_type not in {"text", "input_text", "output_text"}:
+            raise ValueError(f"Responses fallback supports text-only message content, got {item_type!r}")
+        text = content.get("text") or content.get("content") or content.get("input_text")
+        return str(text) if text is not None else json.dumps(content, ensure_ascii=False, default=str)
+    return str(content)
+
+
+def _validate_responses_text_fallback(messages: list[dict]) -> None:
+    for message in messages:
+        _responses_content_to_text(message.get("content"))
+
+
+def _bad_request_says_param_unsupported(message: str, param_name: str) -> bool:
+    if param_name not in message:
+        return False
+    unsupported_markers = (
+        "unsupported",
+        "not supported",
+        "unrecognized",
+        "unknown parameter",
+        "unknown field",
+        "unexpected",
+        "extra inputs are not permitted",
+        "invalid parameter",
+    )
+    value_markers = (
+        "too large",
+        "too small",
+        "must be less",
+        "must be greater",
+        "maximum",
+        "minimum",
+        "range",
+        "context length",
+        "invalid value",
+    )
+    return any(marker in message for marker in unsupported_markers) and not any(
+        marker in message for marker in value_markers
+    )
 
 
 def _responses_call(model: str, messages: list[dict], max_output_tokens: int, timeout: float) -> tuple[str, int, int]:
     # Reasoning models: không temperature; JSON ép qua prompt (parser có fallback)
     client = _get_router_responses_client()
+    timeout = _normalize_response_timeout(timeout)
+
     instructions = "\n\n".join(
-        m["content"] for m in messages if m["role"] == "system"
+        text for text in (
+            _responses_content_to_text(m.get("content"))
+            for m in messages
+            if m.get("role") in {"system", "developer"}
+        ) if text
     ) or None
-    input_msgs = [m for m in messages if m["role"] != "system"]
+    input_msgs = [
+        {**m, "content": _responses_content_to_text(m.get("content"))}
+        for m in messages
+        if m.get("role") not in {"system", "developer"}
+    ]
 
     def _do_call():
         return client.responses.create(
@@ -616,24 +850,45 @@ def _responses_call(model: str, messages: list[dict], max_output_tokens: int, ti
     # 9Router Responses endpoint có thể ignore SDK timeout — enforce ở Python level.
     # Shared bounded pool prevents unbounded thread growth when requests time out.
     queue_timeout = _responses_queue_timeout(timeout)
-    acquired = _RESPONSES_SEM.acquire(timeout=queue_timeout)
+    executor, sem, generation = _responses_pool_snapshot()
+    acquired = sem.acquire(timeout=queue_timeout)
     if not acquired:
         raise _ResponsesTimeoutError(f"responses_call queue saturated after {queue_timeout}s on {model}")
 
     released = threading.Event()
+    abandoned = threading.Event()
+    abandoned_done = threading.Event()
+    abandoned_lock = threading.Lock()
+
+    def _mark_abandoned_done_once() -> None:
+        with abandoned_lock:
+            if abandoned.is_set() and not abandoned_done.is_set():
+                abandoned_done.set()
+                _note_abandoned_responses_worker_done()
 
     def _release_once(_f=None):
         if not released.is_set():
             released.set()
-            _RESPONSES_SEM.release()
+            sem.release()
+        _mark_abandoned_done_once()
 
-    future = _RESPONSES_EXECUTOR.submit(_do_call)
+    try:
+        future = executor.submit(_do_call)
+    except BaseException:
+        _release_once()
+        raise
     future.add_done_callback(_release_once)
     try:
         response = future.result(timeout=timeout)
     except concurrent.futures.TimeoutError:
-        future.cancel()
-        _release_once()
+        if not future.cancel():
+            with abandoned_lock:
+                abandoned.set()
+                _note_abandoned_responses_worker()
+                if future.done() and not abandoned_done.is_set():
+                    abandoned_done.set()
+                    _note_abandoned_responses_worker_done()
+            _recycle_responses_pool_after_timeout(generation)
         raise _ResponsesTimeoutError(f"responses_call timeout after {timeout}s on {model}")
 
     usage = getattr(response, "usage", None)
@@ -665,11 +920,29 @@ def chat_completion(
     - 429 → exponential backoff; hết MAX_RETRIES → chuyển sang SPARE_MODELS
     - Timeout/5xx → backoff retry
     """
+    if isinstance(max_output_tokens, bool):
+        raise ValueError("max_output_tokens must be a positive integer")
+    try:
+        max_output_tokens = int(max_output_tokens)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("max_output_tokens must be a positive integer") from exc
+    if max_output_tokens <= 0:
+        raise ValueError("max_output_tokens must be a positive integer")
+    timeout = _normalize_response_timeout(timeout)
+    if isinstance(timeout_retries, bool):
+        raise ValueError("timeout_retries must be a non-negative integer")
+    try:
+        timeout_retries = int(timeout_retries)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("timeout_retries must be a non-negative integer") from exc
+    if timeout_retries < 0:
+        raise ValueError("timeout_retries must be a non-negative integer")
     current_model  = model
     spares         = iter(get_spare_models())
     attempt        = 0
     timeout_attempt = 0  # retry tối đa 1 lần trước khi chuyển spare
     attempted_models: list[str] = []
+    attempted_token_params: set[tuple[str, str]] = set()
 
     while True:
         quirks = _quirks_for(current_model)
@@ -690,21 +963,33 @@ def chat_completion(
             msg = str(e).lower()
             _retry = False
             with _model_quirks_lock:
-                if quirks["api"] == "chat" and "unsupported" in msg and not quirks["api_locked"]:
-                    quirks["api"], quirks["api_locked"] = "responses", True
-                    _retry = True
-                elif quirks["api"] == "chat":
-                    if quirks["token_param"] == "max_completion_tokens" and "max_completion_tokens" in msg:
-                        quirks["token_param"] = "max_tokens"
-                        _retry = True
-                    elif quirks["token_param"] == "max_tokens" and "max_tokens" in msg:
-                        quirks["token_param"] = "max_completion_tokens"
+                if quirks["api"] == "chat":
+                    token_param = str(quirks["token_param"])
+                    other_token_param = "max_tokens" if token_param == "max_completion_tokens" else "max_completion_tokens"
+                    token_attempt_key = (current_model, token_param)
+                    other_attempt_key = (current_model, other_token_param)
+                    if (
+                        token_param in {"max_completion_tokens", "max_tokens"}
+                        and _bad_request_says_param_unsupported(msg, token_param)
+                        and token_attempt_key not in attempted_token_params
+                        and other_attempt_key not in attempted_token_params
+                    ):
+                        attempted_token_params.add(token_attempt_key)
+                        quirks["token_param"] = other_token_param
                         _retry = True
                     elif quirks["temperature"] and "temperature" in msg:
                         quirks["temperature"] = False
                         _retry = True
                     elif json_mode and quirks["json_mode"] and "response_format" in msg:
                         quirks["json_mode"] = False
+                        _retry = True
+                    elif not quirks["api_locked"] and (
+                        "operation is unsupported" in msg
+                        or "chat completions is unsupported" in msg
+                        or "chat completion is unsupported" in msg
+                    ):
+                        _validate_responses_text_fallback(messages)
+                        quirks["api"], quirks["api_locked"] = "responses", True
                         _retry = True
             if _retry:
                 continue
@@ -742,7 +1027,7 @@ def chat_completion(
             if attempt <= MAX_RETRIES:
                 time.sleep(min(2 ** attempt, 30) + random.uniform(0, 1))
                 continue
-            spare = _next_distinct_spare(spares, current_model)
+            spare = _next_distinct_spare(spares, current_model) if use_spares else None
             if spare is not None:
                 current_model = spare
                 attempt = 0
@@ -771,7 +1056,7 @@ def chat_completion(
             if attempt <= MAX_RETRIES:
                 time.sleep(min(2 ** attempt, 15))
                 continue
-            spare = _next_distinct_spare(spares, current_model)
+            spare = _next_distinct_spare(spares, current_model) if use_spares else None
             if spare is not None:
                 _log.warning("Connection/server error trên %s → thử spare %s", current_model, spare)
                 current_model = spare
@@ -903,6 +1188,7 @@ def get_finops_stats() -> dict:
     try:
         conn = _connect_finops_db()
         conn.row_factory = sqlite3.Row
+        _ensure_finops_schema(conn)
         cursor = conn.cursor()
         
         cursor.execute("""

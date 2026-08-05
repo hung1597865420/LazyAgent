@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 import atexit
 import contextlib
+import concurrent.futures
 
 # Ngăn chặn đệ quy vô hạn khi các công cụ gọi lại smoke_test.py
 if os.environ.get("SMOKE_TEST_SUBRUN") == "1":
@@ -99,6 +100,7 @@ def smoke_subprocess_run(args, *, timeout=60, **kwargs):
 
 import agents
 from tools.core import _assemble_context, _calculate_review_hash, _is_sqlite_busy_error, read_workspace_files
+REAL_CHAT_COMPLETION = agents.chat_completion
 
 # Mocking Agent and LLM calls to prevent network activity in smoke tests
 def mock_run(self, task: str, extra_context: str = "", *, json_mode: bool = False, max_output_tokens: int = 4096, **_kwargs):
@@ -332,6 +334,357 @@ check("Responses queue timeout dùng full budget",
       agents._responses_queue_timeout(45.0) == 45.0)
 check("Responses queue timeout tôn trọng request nhỏ",
       agents._responses_queue_timeout(0.2) <= 0.2)
+old_resp_client_factory = agents._get_router_responses_client
+old_resp_executor = agents._RESPONSES_EXECUTOR
+old_resp_sem = agents._RESPONSES_SEM
+old_resp_max_workers = agents._RESPONSES_MAX_WORKERS
+old_resp_generation = agents._RESPONSES_POOL_GENERATION
+old_resp_history = list(agents._RESPONSES_TIMEOUT_HISTORY)
+old_resp_circuit = agents._RESPONSES_CIRCUIT_OPEN_UNTIL
+old_resp_abandoned = agents._RESPONSES_ABANDONED_RUNNING
+resp_release_event = threading.Event()
+blocking_create_calls = {"count": 0}
+
+class BlockingResponsesClient:
+    class Responses:
+        def create(self, **_kwargs):
+            blocking_create_calls["count"] += 1
+            resp_release_event.wait(2.0)
+            return types.SimpleNamespace(output_text="ok", usage=None)
+    responses = Responses()
+
+try:
+    agents._get_router_responses_client = lambda: BlockingResponsesClient()
+    agents._RESPONSES_MAX_WORKERS = 2
+    agents._RESPONSES_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="smoke-resp")
+    agents._RESPONSES_SEM = threading.BoundedSemaphore(1)
+    agents._RESPONSES_POOL_GENERATION = 0
+    agents._RESPONSES_TIMEOUT_HISTORY.clear()
+    agents._RESPONSES_CIRCUIT_OPEN_UNTIL = 0.0
+    agents._RESPONSES_ABANDONED_RUNNING = 0
+    try:
+        agents._responses_call("cx/smoke", [{"role": "user", "content": "hi"}], 16, 0.05)
+    except agents._ResponsesTimeoutError:
+        pass
+    generation_after_timeout = agents._RESPONSES_POOL_GENERATION
+    class RecoveredResponsesClient:
+        class Responses:
+            def create(self, **_kwargs):
+                return types.SimpleNamespace(output_text="ok", usage=None)
+        responses = Responses()
+
+    agents._get_router_responses_client = lambda: RecoveredResponsesClient()
+    recovered_text, _, _ = agents._responses_call("cx/smoke", [{"role": "user", "content": "hi"}], 16, 1.0)
+    resp_release_event.set()
+    check("Responses timeout recycle pool để call sau không kẹt vĩnh viễn",
+          generation_after_timeout == 1 and recovered_text == "ok",
+          f"generation={generation_after_timeout} recovered={recovered_text!r}")
+    resp_release_event.clear()
+    blocking_create_calls["count"] = 0
+    agents._get_router_responses_client = lambda: BlockingResponsesClient()
+    agents._RESPONSES_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="smoke-resp-cap")
+    agents._RESPONSES_SEM = threading.BoundedSemaphore(1)
+    agents._RESPONSES_POOL_GENERATION = 0
+    agents._RESPONSES_TIMEOUT_HISTORY.clear()
+    agents._RESPONSES_CIRCUIT_OPEN_UNTIL = 0.0
+    agents._RESPONSES_ABANDONED_RUNNING = 0
+    circuit_errors = 0
+    for _ in range(4):
+        try:
+            agents._responses_call("cx/smoke", [{"role": "user", "content": "hi"}], 16, 0.01)
+        except agents._ResponsesTimeoutError as exc:
+            if "circuit open" in str(exc):
+                circuit_errors += 1
+    check("Responses repeated hangs fail-fast thay vì spawn pool vô hạn",
+          agents._RESPONSES_ABANDONED_RUNNING <= agents._RESPONSES_MAX_WORKERS
+          and blocking_create_calls["count"] == agents._RESPONSES_MAX_WORKERS
+          and circuit_errors >= 1,
+          f"abandoned={agents._RESPONSES_ABANDONED_RUNNING} calls={blocking_create_calls['count']} circuit={circuit_errors}")
+    resp_release_event.set()
+    cleanup_deadline = time.time() + 3.0
+    while time.time() < cleanup_deadline and agents._RESPONSES_ABANDONED_RUNNING != 0:
+        time.sleep(0.02)
+    check("Responses abandoned worker counter tự cleanup khi worker cũ thoát",
+          agents._RESPONSES_ABANDONED_RUNNING == 0,
+          f"abandoned={agents._RESPONSES_ABANDONED_RUNNING}")
+finally:
+    resp_release_event.set()
+    try:
+        agents._RESPONSES_EXECUTOR.shutdown(wait=True, cancel_futures=True)
+    except Exception:
+        pass
+    agents._get_router_responses_client = old_resp_client_factory
+    agents._RESPONSES_MAX_WORKERS = old_resp_max_workers
+    agents._RESPONSES_EXECUTOR = old_resp_executor
+    agents._RESPONSES_SEM = old_resp_sem
+    agents._RESPONSES_POOL_GENERATION = old_resp_generation
+    agents._RESPONSES_TIMEOUT_HISTORY[:] = old_resp_history
+    agents._RESPONSES_CIRCUIT_OPEN_UNTIL = old_resp_circuit
+    agents._RESPONSES_ABANDONED_RUNNING = old_resp_abandoned
+captured_response_kwargs = {}
+
+class CaptureResponsesClient:
+    class Responses:
+        def create(self, **kwargs):
+            captured_response_kwargs.update(kwargs)
+            return types.SimpleNamespace(output_text="ok", usage=None)
+    responses = Responses()
+
+try:
+    agents._get_router_responses_client = lambda: CaptureResponsesClient()
+    resp_text, _, _ = agents._responses_call(
+        "cx/smoke",
+        [
+            {"role": "system", "content": [{"type": "text", "text": "return json"}]},
+            {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+        ],
+        16,
+        1.0,
+    )
+    check("Responses call normalize structured system content",
+          resp_text == "ok"
+          and captured_response_kwargs.get("instructions") == "return json"
+          and captured_response_kwargs.get("input", [{}])[0].get("content") == "hi",
+          str(captured_response_kwargs))
+finally:
+    agents._get_router_responses_client = old_resp_client_factory
+captured_response_kwargs.clear()
+try:
+    agents._get_router_responses_client = lambda: CaptureResponsesClient()
+    agents._responses_call(
+        "cx/smoke",
+        [
+            {"role": "developer", "content": "Always return JSON."},
+            {"role": "user", "content": "hi"},
+        ],
+        16,
+        1.0,
+    )
+    check("Responses call maps developer role into instructions",
+          captured_response_kwargs.get("instructions") == "Always return JSON."
+          and all(m.get("role") != "developer" for m in captured_response_kwargs.get("input", [])),
+          str(captured_response_kwargs))
+    try:
+        agents._responses_call("cx/smoke", [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]}], 16, 1.0)
+        multimodal_rejected = False
+    except ValueError as exc:
+        multimodal_rejected = "text-only" in str(exc)
+    check("Responses fallback reject multimodal thay vì drop ngầm",
+          multimodal_rejected,
+          "multimodal content should fail deterministically")
+finally:
+    agents._get_router_responses_client = old_resp_client_factory
+captured_response_kwargs.clear()
+try:
+    agents._get_router_responses_client = lambda: CaptureResponsesClient()
+    agents._responses_call("cx/smoke", [{"role": "user", "content": "hi"}], 16, None)
+    check("Responses call normalize timeout None",
+          captured_response_kwargs.get("timeout") == 1.0,
+          str(captured_response_kwargs))
+finally:
+    agents._get_router_responses_client = old_resp_client_factory
+old_resp_executor = agents._RESPONSES_EXECUTOR
+old_resp_sem = agents._RESPONSES_SEM
+
+class SubmitFailExecutor:
+    def submit(self, _fn):
+        raise RuntimeError("executor closed")
+
+try:
+    agents._get_router_responses_client = lambda: CaptureResponsesClient()
+    agents._RESPONSES_EXECUTOR = SubmitFailExecutor()
+    agents._RESPONSES_SEM = threading.BoundedSemaphore(1)
+    try:
+        agents._responses_call("cx/smoke", [{"role": "user", "content": "hi"}], 16, 1.0)
+    except RuntimeError:
+        pass
+    submit_fail_released = agents._RESPONSES_SEM.acquire(timeout=0.02)
+    if submit_fail_released:
+        agents._RESPONSES_SEM.release()
+    check("Responses submit fail release queue slot",
+          submit_fail_released,
+          "semaphore permit leaked after executor submit failure")
+finally:
+    agents._get_router_responses_client = old_resp_client_factory
+    agents._RESPONSES_EXECUTOR = old_resp_executor
+    agents._RESPONSES_SEM = old_resp_sem
+old_chat_call = agents._chat_call
+old_model_quirks = dict(agents._MODEL_QUIRKS)
+try:
+    import httpx
+    calls = {"count": 0}
+    agents._MODEL_QUIRKS.clear()
+    agents._MODEL_QUIRKS["param-unsupported-smoke"] = {
+        "api": "chat",
+        "api_locked": False,
+        "token_param": "max_completion_tokens",
+        "temperature": True,
+        "json_mode": True,
+    }
+    def fake_chat_param_error(_client, _model, _messages, quirks, _json_mode, _max_output_tokens, _temperature, _timeout):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            response = httpx.Response(400, request=httpx.Request("POST", "https://router.test/v1/chat/completions"))
+            raise agents.BadRequestError("temperature unsupported for this model", response=response, body=None)
+        return "ok", 1, 2
+    agents._chat_call = fake_chat_param_error
+    text, model_used, _, _ = REAL_CHAT_COMPLETION(object(), "param-unsupported-smoke", [{"role": "user", "content": "hi"}], json_mode=False, use_spares=False)
+    check("BadRequest param unsupported không flip nhầm sang Responses",
+          text == "ok"
+          and model_used == "param-unsupported-smoke"
+          and agents._MODEL_QUIRKS["param-unsupported-smoke"]["api"] == "chat"
+          and agents._MODEL_QUIRKS["param-unsupported-smoke"]["temperature"] is False,
+          str(agents._MODEL_QUIRKS["param-unsupported-smoke"]))
+    response = httpx.Response(400, request=httpx.Request("POST", "https://router.test/v1/chat/completions"))
+    calls["count"] = 0
+    agents._MODEL_QUIRKS["param-too-large-smoke"] = {
+        "api": "chat",
+        "api_locked": False,
+        "token_param": "max_completion_tokens",
+        "temperature": False,
+        "json_mode": False,
+    }
+    def fake_chat_too_large(_client, _model, _messages, _quirks, _json_mode, _max_output_tokens, _temperature, _timeout):
+        calls["count"] += 1
+        raise agents.BadRequestError("max_completion_tokens is too large", response=response, body=None)
+    agents._chat_call = fake_chat_too_large
+    try:
+        REAL_CHAT_COMPLETION(object(), "param-too-large-smoke", [{"role": "user", "content": "hi"}], use_spares=False)
+        too_large_raised = False
+    except agents.BadRequestError:
+        too_large_raised = True
+    check("BadRequest token value lỗi không flip param",
+          too_large_raised and calls["count"] == 1,
+          f"raised={too_large_raised} calls={calls['count']}")
+    calls["count"] = 0
+    agents._MODEL_QUIRKS["param-both-unsupported-smoke"] = {
+        "api": "chat",
+        "api_locked": False,
+        "token_param": "max_completion_tokens",
+        "temperature": False,
+        "json_mode": False,
+    }
+    def fake_chat_both_unsupported(_client, _model, _messages, quirks, _json_mode, _max_output_tokens, _temperature, _timeout):
+        calls["count"] += 1
+        raise agents.BadRequestError(f"{quirks['token_param']} is unsupported", response=response, body=None)
+    agents._chat_call = fake_chat_both_unsupported
+    try:
+        REAL_CHAT_COMPLETION(object(), "param-both-unsupported-smoke", [{"role": "user", "content": "hi"}], use_spares=False)
+        both_unsupported_raised = False
+    except agents.BadRequestError:
+        both_unsupported_raised = True
+    check("BadRequest cả hai token param không loop vô hạn",
+          both_unsupported_raised and calls["count"] == 2,
+          f"raised={both_unsupported_raised} calls={calls['count']}")
+    agents._chat_call = old_chat_call
+    class EmptyChoicesClient:
+        class Chat:
+            class Completions:
+                def create(self, **_kwargs):
+                    return types.SimpleNamespace(choices=[], usage=None)
+            completions = Completions()
+        chat = Chat()
+    malformed_chat_raised = False
+    try:
+        agents._chat_call(
+            EmptyChoicesClient(),
+            "empty-choices-smoke",
+            [{"role": "user", "content": "hi"}],
+            {"token_param": "max_completion_tokens", "temperature": False, "json_mode": False},
+            False,
+            16,
+            0.2,
+            1.0,
+        )
+    except agents.ModelConfigurationError as exc:
+        malformed_chat_raised = "no chat choices" in str(exc)
+    check("chat_call malformed provider response báo lỗi rõ",
+          malformed_chat_raised,
+          "empty choices should raise ModelConfigurationError")
+    agents._MODEL_QUIRKS["multimodal-fallback-smoke"] = {
+        "api": "chat",
+        "api_locked": False,
+        "token_param": "max_completion_tokens",
+        "temperature": False,
+        "json_mode": False,
+    }
+    def fake_chat_unsupported(_client, _model, _messages, _quirks, _json_mode, _max_output_tokens, _temperature, _timeout):
+        raise agents.BadRequestError("chat completion is unsupported", response=response, body=None)
+    agents._chat_call = fake_chat_unsupported
+    try:
+        REAL_CHAT_COMPLETION(
+            object(),
+            "multimodal-fallback-smoke",
+            [{"role": "user", "content": [{"type": "input_image", "image_url": "data:image/png;base64,AA=="}]}],
+            use_spares=False,
+        )
+        multimodal_fallback_rejected = False
+    except ValueError as exc:
+        multimodal_fallback_rejected = "text-only" in str(exc)
+    check("chat_completion multimodal không fallback ngầm sang Responses text-only",
+          multimodal_fallback_rejected,
+          "multimodal fallback should fail clearly")
+finally:
+    agents._chat_call = old_chat_call
+    agents._MODEL_QUIRKS.clear()
+    agents._MODEL_QUIRKS.update(old_model_quirks)
+old_chat_call = agents._chat_call
+old_model_quirks = dict(agents._MODEL_QUIRKS)
+captured_chat_timeout = {}
+try:
+    agents._MODEL_QUIRKS.clear()
+    agents._MODEL_QUIRKS["chat-timeout-smoke"] = {
+        "api": "chat",
+        "api_locked": False,
+        "token_param": "max_completion_tokens",
+        "temperature": False,
+        "json_mode": False,
+    }
+    def fake_chat_timeout(_client, _model, _messages, _quirks, _json_mode, _max_output_tokens, _temperature, timeout):
+        captured_chat_timeout["timeout"] = timeout
+        return "ok", 1, 2
+    agents._chat_call = fake_chat_timeout
+    REAL_CHAT_COMPLETION(object(), "chat-timeout-smoke", [{"role": "user", "content": "hi"}], timeout=0, use_spares=False)
+    check("chat_completion normalize timeout cho chat path",
+          captured_chat_timeout.get("timeout") == 1.0,
+          str(captured_chat_timeout))
+    timeout_retry_calls = {"count": 0}
+    def fake_chat_timeout_retry(_client, _model, _messages, _quirks, _json_mode, _max_output_tokens, _temperature, _timeout):
+        timeout_retry_calls["count"] += 1
+        if timeout_retry_calls["count"] == 1:
+            raise agents.APITimeoutError(request=httpx.Request("POST", "https://router.test/v1/chat/completions"))
+        return "ok", 1, 2
+    agents._chat_call = fake_chat_timeout_retry
+    retry_text, _, _, _ = REAL_CHAT_COMPLETION(
+        object(),
+        "chat-timeout-smoke",
+        [{"role": "user", "content": "hi"}],
+        timeout_retries="1",
+        use_spares=False,
+    )
+    check("chat_completion normalize timeout_retries string",
+          retry_text == "ok" and timeout_retry_calls["count"] == 2,
+          f"text={retry_text!r} calls={timeout_retry_calls['count']}")
+    try:
+        REAL_CHAT_COMPLETION(object(), "chat-timeout-smoke", [{"role": "user", "content": "hi"}], max_output_tokens=0, use_spares=False)
+        invalid_tokens_rejected = False
+    except ValueError as exc:
+        invalid_tokens_rejected = "max_output_tokens" in str(exc)
+    check("chat_completion reject max_output_tokens không hợp lệ",
+          invalid_tokens_rejected,
+          "max_output_tokens=0 should fail before BadRequest retry loop")
+finally:
+    agents._chat_call = old_chat_call
+    agents._MODEL_QUIRKS.clear()
+    agents._MODEL_QUIRKS.update(old_model_quirks)
+old_initial_finops_path_fn = agents._finops_db_path
+try:
+    agents._finops_db_path = lambda: (_ for _ in ()).throw(PermissionError("smoke no state dir"))
+    check("FinOps initial path fail-open không làm chết import",
+          agents._initial_finops_db_path() == "",
+          "initial path should be empty on failure")
+finally:
+    agents._finops_db_path = old_initial_finops_path_fn
 
 # 3. Mỗi role có system prompt + temperature
 from agents import AgentRole, SYSTEM_PROMPTS, ROLE_TO_MODEL, ROLE_TEMPERATURE
@@ -2196,12 +2549,125 @@ try:
                   and "secret_scanner" in str(claude_hooks.get("audit_probe_excerpt") or "")
                   and "ci_pipeline_validator" in str(claude_hooks.get("audit_probe_excerpt") or ""),
                   str(claude_hooks)[:2500])
+        if tool_name == "harness_doctor":
+            doctor_checks = data.get("checks", {}) if isinstance(data.get("checks"), dict) else {}
+            check("harness_doctor không nest doctor nặng gây MCP timeout",
+                  doctor_checks.get("adapter_parity_status", {}).get("status") == "deferred"
+                  and doctor_checks.get("mcp_process_janitor", {}).get("quick_summary", {}).get("status") == "completed"
+                  and "not nested" in str(data.get("note") or ""),
+                  str(data)[:2500])
 finally:
     if old_project_dir_ops is None:
         os.environ.pop("CLAUDE_PROJECT_DIR", None)
     else:
         os.environ["CLAUDE_PROJECT_DIR"] = old_project_dir_ops
 import tools.ops as ops_mod
+old_mcp_doctor_timeout = os.environ.get("HARNESS_MCP_HARNESS_DOCTOR_TIMEOUT")
+old_support_harness_doctor = mcp_server.st.harness_doctor
+async def _slow_harness_doctor_smoke():
+    await asyncio.sleep(0.2)
+    return {"status": "completed", "ready": True}
+try:
+    os.environ["HARNESS_MCP_HARNESS_DOCTOR_TIMEOUT"] = "0.05"
+    mcp_server.st.harness_doctor = _slow_harness_doctor_smoke
+    doctor_timeout_res = asyncio.run(mcp_server._execute_tool("harness_doctor", {}))
+    doctor_timeout_json = json.loads(doctor_timeout_res[0].text)
+    check("harness_doctor MCP timeout trả lỗi có kiểm soát",
+          doctor_timeout_json.get("status") == "degraded"
+          and doctor_timeout_json.get("error") == "harness_doctor_mcp_timeout"
+          and doctor_timeout_json.get("timeout") is True,
+          str(doctor_timeout_json))
+finally:
+    mcp_server.st.harness_doctor = old_support_harness_doctor
+    if old_mcp_doctor_timeout is None:
+        os.environ.pop("HARNESS_MCP_HARNESS_DOCTOR_TIMEOUT", None)
+    else:
+        os.environ["HARNESS_MCP_HARNESS_DOCTOR_TIMEOUT"] = old_mcp_doctor_timeout
+display_root = ops_mod._root()
+display_inside = ops_mod._display_path(str(display_root / "config.json"))
+display_prefix_sibling = ops_mod._display_path(str(display_root.parent / (display_root.name + "-sibling") / "config.json"))
+check("ops _display_path chỉ rút gọn đúng path boundary",
+      display_inside == "<workspace>/config.json"
+      and not display_prefix_sibling.startswith("<workspace>"),
+      f"inside={display_inside}, sibling={display_prefix_sibling}")
+old_ops_root = ops_mod._root
+try:
+    ops_mod._root = lambda: Path("/")
+    root_workspace_display = ops_mod._display_path(str(Path.home() / "CLAUDE.md"))
+    check("ops _display_path không coi filesystem root là toàn workspace",
+          not root_workspace_display.startswith("<workspace>/"),
+          root_workspace_display)
+finally:
+    ops_mod._root = old_ops_root
+check("adapter parity nhận MCP command-line string có mcp_server.py",
+      ops_mod._path_mentions_current_server([f'python "{ops_mod.HARNESS_SERVER_FILE}"']),
+      str(ops_mod.HARNESS_SERVER_FILE))
+old_cwd_for_relative_mcp = Path.cwd()
+try:
+    os.chdir(SMOKE_DIR)
+    relative_mcp_ok = ops_mod._path_mentions_current_server(["mcp_server.py"])
+finally:
+    os.chdir(old_cwd_for_relative_mcp)
+check("adapter parity nhận MCP relative mcp_server.py theo HARNESS_ROOT",
+      relative_mcp_ok,
+      str(ops_mod.HARNESS_SERVER_FILE))
+with workspace_scope(SMOKE_DIR.resolve()):
+    ops_mod.append_run_ledger({"tool": "smoke", "event": "limit-none"})
+    run_ledger_none = asyncio.run(ops_mod.run_ledger(limit=None))
+    check("run_ledger limit None không crash",
+          run_ledger_none.get("status") == "completed"
+          and isinstance(run_ledger_none.get("events"), list),
+          str(run_ledger_none))
+    malformed_runner_lock = SMOKE_DIR / ".harness_goal_runner.lock"
+    malformed_runner_lock.write_text(json.dumps({"pid": "not-a-number"}), encoding="utf-8")
+    malformed_cancel = asyncio.run(ops_mod.goal_runner_control(action="cancel_stale"))
+    check("goal_runner_control cancel_stale chịu lock pid hỏng",
+          malformed_cancel.get("status") in {"noop", "cancelled_stale_lock", "failed"},
+          str(malformed_cancel))
+    try:
+        malformed_runner_lock.unlink()
+    except OSError:
+        pass
+ledger_redact_root = SMOKE_DIR / "ledger_redact_workspace"
+ledger_redact_root.mkdir(parents=True, exist_ok=True)
+(ledger_redact_root / ops_mod.LEDGER_FILE).write_text(
+    json.dumps({"tool": "smoke", "api_key": "sk-live-ledger-secret"}) + "\n",
+    encoding="utf-8",
+)
+with workspace_scope(ledger_redact_root.resolve()):
+    redacted_ledger = asyncio.run(ops_mod.run_ledger(limit=5))
+check("run_ledger redacts JSONL values before returning",
+      "sk-live-ledger-secret" not in str(redacted_ledger),
+      str(redacted_ledger))
+ledger_symlink_root = SMOKE_DIR / "ledger_symlink_workspace"
+ledger_symlink_root.mkdir(parents=True, exist_ok=True)
+ledger_symlink_target = SMOKE_DIR / "ledger_symlink_target.txt"
+ledger_symlink_target.write_text("keep-me", encoding="utf-8")
+ledger_symlink_path = ledger_symlink_root / ops_mod.LEDGER_FILE
+try:
+    ledger_symlink_path.symlink_to(ledger_symlink_target)
+    with workspace_scope(ledger_symlink_root.resolve()):
+        ops_mod.append_run_ledger({"tool": "smoke", "event": "symlink-block"})
+    check("append_run_ledger không ghi qua symlink workspace",
+          ledger_symlink_target.read_text(encoding="utf-8") == "keep-me",
+          ledger_symlink_target.read_text(encoding="utf-8"))
+except (OSError, NotImplementedError) as exc:
+    check("append_run_ledger symlink guard skipped nếu OS không cho symlink",
+          True,
+          str(exc))
+old_live_pid_set_for_quick = ops_mod._live_pid_set
+old_read_heartbeats_for_quick = ops_mod._read_mcp_heartbeats
+try:
+    ops_mod._live_pid_set = lambda: set(range(100_000))
+    ops_mod._read_mcp_heartbeats = lambda live_pids=None: {}
+    quick_pid_summary = ops_mod._quick_mcp_heartbeat_summary()
+    check("quick MCP heartbeat summary chỉ lấy PID sample nhỏ",
+          quick_pid_summary.get("status") == "completed"
+          and len(quick_pid_summary.get("live_pid_sample", [])) == 20,
+          str(quick_pid_summary)[:500])
+finally:
+    ops_mod._live_pid_set = old_live_pid_set_for_quick
+    ops_mod._read_mcp_heartbeats = old_read_heartbeats_for_quick
 ops_redacted = ops_mod._redact_value({
     "command": "sh -c API_KEY=sk-live-123 node server.js",
     "args": [
@@ -2298,6 +2764,14 @@ janitor_invalid_json = json.loads(janitor_invalid_res[0].text)
 check("mcp_process_janitor MCP boundary reject tham số unsafe",
       janitor_invalid_json.get("error") == "invalid_argument",
       str(janitor_invalid_json))
+janitor_bool_int_res = asyncio.run(mcp_server.call_tool("mcp_process_janitor", {
+    "dry_run": True,
+    "max_per_repo": True,
+}))
+janitor_bool_int_json = json.loads(janitor_bool_int_res[0].text)
+check("mcp_process_janitor MCP boundary reject bool integer arg",
+      janitor_bool_int_json.get("error") == "invalid_argument",
+      str(janitor_bool_int_json))
 janitor_destructive_res = asyncio.run(mcp_server.call_tool("mcp_process_janitor", {
     "dry_run": False,
     "max_per_repo": 3,
@@ -2309,6 +2783,62 @@ janitor_destructive_json = json.loads(janitor_destructive_res[0].text)
 check("mcp_process_janitor direct destructive cần opt-in",
       janitor_destructive_json.get("status") == "disabled",
       str(janitor_destructive_json))
+old_runtime_mcp_processes = ops_mod._runtime_mcp_processes
+old_terminate_pid_tree = ops_mod._terminate_pid_tree
+auto_janitor_killed = []
+try:
+    ops_mod._runtime_mcp_processes = lambda: dict(janitor_runtime)
+    ops_mod._live_pid_set = lambda: set(janitor_pids)
+    ops_mod._read_mcp_heartbeats = lambda live_pids=None: dict(janitor_heartbeats)
+    def _fake_terminate_pid_tree(pid):
+        auto_janitor_killed.append(pid)
+        return True, "smoke killed"
+    ops_mod._terminate_pid_tree = _fake_terminate_pid_tree
+    with workspace_scope(SMOKE_DIR.resolve()):
+        scoped_janitor = ops_mod.mcp_process_janitor(
+            dry_run=False,
+            max_per_repo=2,
+            stale_seconds=300,
+            no_heartbeat_seconds=300,
+            parent_dead_seconds=30,
+            kill_scope="current_workspace",
+        )
+finally:
+    ops_mod._runtime_mcp_processes = old_runtime_mcp_processes
+    ops_mod._terminate_pid_tree = old_terminate_pid_tree
+    ops_mod._live_pid_set = old_live_pid_set
+    ops_mod._read_mcp_heartbeats = old_read_mcp_heartbeats
+check("mcp_process_janitor auto scope chỉ kill current workspace stale",
+      set(auto_janitor_killed) == {91001, 91003}
+      and {item.get("pid") for item in scoped_janitor.get("skipped_by_scope", [])} == {91005, 91006},
+      f"killed={auto_janitor_killed}, result={scoped_janitor}")
+auto_install_janitor_killed = []
+try:
+    ops_mod._runtime_mcp_processes = lambda: dict(janitor_runtime)
+    ops_mod._live_pid_set = lambda: set(janitor_pids)
+    ops_mod._read_mcp_heartbeats = lambda live_pids=None: dict(janitor_heartbeats)
+    def _fake_install_terminate_pid_tree(pid):
+        auto_install_janitor_killed.append(pid)
+        return True, "smoke killed"
+    ops_mod._terminate_pid_tree = _fake_install_terminate_pid_tree
+    with workspace_scope(SMOKE_DIR.resolve()):
+        install_scoped_janitor = ops_mod.mcp_process_janitor(
+            dry_run=False,
+            max_per_repo=2,
+            stale_seconds=300,
+            no_heartbeat_seconds=300,
+            parent_dead_seconds=30,
+            kill_scope="current_install",
+        )
+finally:
+    ops_mod._runtime_mcp_processes = old_runtime_mcp_processes
+    ops_mod._terminate_pid_tree = old_terminate_pid_tree
+    ops_mod._live_pid_set = old_live_pid_set
+    ops_mod._read_mcp_heartbeats = old_read_mcp_heartbeats
+check("mcp_process_janitor current_install dọn foreign stale Antigravity over-cap",
+      set(auto_install_janitor_killed) == {91001, 91003, 91005, 91006}
+      and not install_scoped_janitor.get("skipped_by_scope"),
+      f"killed={auto_install_janitor_killed}, result={install_scoped_janitor}")
 try:
     ops_mod._live_pid_set = lambda: set(janitor_pids)
     ops_mod._read_mcp_heartbeats = lambda live_pids=None: dict(janitor_heartbeats)
@@ -3546,6 +4076,7 @@ import io
 old_hook_stdin = sys.stdin
 old_hook_max_stdin = harness_hook.MAX_HOOK_STDIN_BYTES
 old_hook_timeout = harness_hook.HOOK_STDIN_TIMEOUT_SECONDS
+old_docs_question_marker = "Có" + " muốn"
 try:
     sys.stdin = io.StringIO(json.dumps({"cwd": str(SMOKE_DIR), "prompt": "hook payload smoke"}))
     check("harness_hook payload đọc JSON bình thường",
@@ -3553,9 +4084,10 @@ try:
           "normal payload failed")
     harness_hook.MAX_HOOK_STDIN_BYTES = 16
     sys.stdin = io.StringIO("x" * 32)
-    check("harness_hook payload quá lớn fail-open",
-          harness_hook._payload() == {},
-          "oversized payload should return empty dict")
+    oversized_payload_marker = harness_hook._payload()
+    check("harness_hook payload quá lớn trả marker fail-open",
+          oversized_payload_marker.get("_harness_payload_error") == "stdin_too_large",
+          str(oversized_payload_marker))
 
     class BlockingStdin:
         def read(self, _size=-1):
@@ -3574,6 +4106,37 @@ finally:
     sys.stdin = old_hook_stdin
     harness_hook.MAX_HOOK_STDIN_BYTES = old_hook_max_stdin
     harness_hook.HOOK_STDIN_TIMEOUT_SECONDS = old_hook_timeout
+
+class OversizedHookStdin:
+    def __init__(self, data: bytes):
+        self.buffer = io.BytesIO(data)
+
+old_stdin = sys.stdin
+try:
+    too_large_payload = b'{"prompt":"' + (b"a" * (harness_hook.MAX_HOOK_STDIN_BYTES + 1)) + b'"}'
+    sys.stdin = OversizedHookStdin(too_large_payload)
+    oversize_out = io.StringIO()
+    with contextlib.redirect_stdout(oversize_out):
+        oversize_rc = harness_hook.main()
+    oversize_context = json.loads(oversize_out.getvalue())["hookSpecificOutput"]["additionalContext"]
+    check("harness_hook payload quá lớn vẫn inject profile tối thiểu",
+          oversize_rc == 0
+          and "Agent Harness runtime profile snapshot" in oversize_context
+          and "stdin_too_large" in oversize_context,
+          oversize_context[:1200])
+finally:
+    sys.stdin = old_stdin
+old_payload_reader = harness_hook._payload
+try:
+    harness_hook._payload = lambda: (_ for _ in ()).throw(RuntimeError("payload boom"))
+    hook_fail_open_err = io.StringIO()
+    with contextlib.redirect_stderr(hook_fail_open_err):
+        hook_fail_open_rc = harness_hook.main()
+    check("harness_hook main fail-open khi helper nổ",
+          hook_fail_open_rc == 0 and "payload boom" in hook_fail_open_err.getvalue(),
+          hook_fail_open_err.getvalue())
+finally:
+    harness_hook._payload = old_payload_reader
 hook_missing_profile_root = SMOKE_DIR / "hook_missing_profile"
 hook_missing_profile_root.mkdir(parents=True, exist_ok=True)
 old_stdin = sys.stdin
@@ -3654,6 +4217,111 @@ finally:
         os.environ.pop("HARNESS_ALLOW_FEATURE_FILE_OVERRIDE", None)
     else:
         os.environ["HARNESS_ALLOW_FEATURE_FILE_OVERRIDE"] = old_features_override
+docs_gate_root = SMOKE_DIR / "hook_docs_gate"
+docs_gate_root.mkdir(parents=True, exist_ok=True)
+docs_gate_features = docs_gate_root / "harness.features.json"
+docs_gate_features.write_text(json.dumps({
+    "profile": "review",
+    "llm": {"enabled": True, "static": True},
+    "hooks": {"enabled": True},
+    "lessons": {"enabled": False},
+    "finops": {"enabled": False},
+    "auto_pilot": {"enabled": True, "mode": "safe", "llm": True},
+    "auto_watch": {"enabled": False, "mode": "safe", "llm": False},
+    "static_llm": True,
+}), encoding="utf-8")
+old_stdin = sys.stdin
+old_docs_env = {key: os.environ.get(key) for key in (
+    "HARNESS_FEATURES_FILE",
+    "HARNESS_ALLOW_FEATURE_FILE_OVERRIDE",
+    "LLMWIKI_DOCS_GATE_EVERY",
+    "LLMWIKI_DOCS_GATE_INJECT",
+    "LLMWIKI_DOCS_GATE_MIN_SCORE",
+)}
+try:
+    os.environ["HARNESS_FEATURES_FILE"] = str(docs_gate_features)
+    os.environ["HARNESS_ALLOW_FEATURE_FILE_OVERRIDE"] = "1"
+    os.environ["LLMWIKI_DOCS_GATE_EVERY"] = "2"
+    os.environ["LLMWIKI_DOCS_GATE_MIN_SCORE"] = "2"
+    os.environ.pop("LLMWIKI_DOCS_GATE_INJECT", None)
+    docs_outputs = []
+    for prompt in (
+        "Update README setup docs for the new harness profile behavior.",
+        "Document install/profile rules for Claude Gemini Codex harness setup.",
+    ):
+        sys.stdin = io.StringIO(json.dumps({
+            "cwd": str(docs_gate_root),
+            "session_id": "docs-smoke",
+            "prompt": prompt,
+        }))
+        docs_out = io.StringIO()
+        with contextlib.redirect_stdout(docs_out):
+            docs_rc = harness_hook.main()
+        docs_outputs.append(docs_out.getvalue())
+    docs_backlog = docs_gate_root / ".claude" / "audit" / "docs-gate-backlog.jsonl"
+    docs_backlog_lines = docs_backlog.read_text(encoding="utf-8").splitlines() if docs_backlog.exists() else []
+    docs_backlog_rec = json.loads(docs_backlog_lines[-1]) if docs_backlog_lines else {}
+    check("docs-gate default silent ghi backlog nhưng không inject hỏi user",
+          docs_rc == 0
+          and len(docs_backlog_lines) == 1
+          and docs_backlog_rec.get("mode") == "silent_smart"
+          and docs_backlog_rec.get("never_prompt_user") is True
+          and "Docs-gate silent-smart note" not in "".join(docs_outputs)
+          and old_docs_question_marker not in "".join(docs_outputs)
+          and "bổ sung tài liệu" not in "".join(docs_outputs),
+          "".join(docs_outputs)[:1600] + str(docs_backlog_rec))
+
+    docs_skip_root = SMOKE_DIR / "hook_docs_gate_skip"
+    docs_skip_root.mkdir(parents=True, exist_ok=True)
+    docs_skip_features = docs_skip_root / "harness.features.json"
+    docs_skip_features.write_text(docs_gate_features.read_text(encoding="utf-8"), encoding="utf-8")
+    os.environ["HARNESS_FEATURES_FILE"] = str(docs_skip_features)
+    for prompt in ("check", "ok"):
+        sys.stdin = io.StringIO(json.dumps({
+            "cwd": str(docs_skip_root),
+            "session_id": "docs-skip",
+            "prompt": prompt,
+        }))
+        with contextlib.redirect_stdout(io.StringIO()):
+            harness_hook.main()
+    docs_skip_backlog = docs_skip_root / ".claude" / "audit" / "docs-gate-backlog.jsonl"
+    check("docs-gate skip prompt vặt không ghi backlog",
+          not docs_skip_backlog.exists(),
+          docs_skip_backlog.read_text(encoding="utf-8") if docs_skip_backlog.exists() else "")
+
+    docs_inject_root = SMOKE_DIR / "hook_docs_gate_inject"
+    docs_inject_root.mkdir(parents=True, exist_ok=True)
+    docs_inject_features = docs_inject_root / "harness.features.json"
+    docs_inject_features.write_text(docs_gate_features.read_text(encoding="utf-8"), encoding="utf-8")
+    os.environ["HARNESS_FEATURES_FILE"] = str(docs_inject_features)
+    os.environ["LLMWIKI_DOCS_GATE_INJECT"] = "1"
+    inject_output = ""
+    for prompt in (
+        "Update README docs for install profile lifecycle.",
+        "Document harness MCP setup and profile policy for new users.",
+    ):
+        sys.stdin = io.StringIO(json.dumps({
+            "cwd": str(docs_inject_root),
+            "session_id": "docs-inject",
+            "prompt": prompt,
+        }))
+        inject_out = io.StringIO()
+        with contextlib.redirect_stdout(inject_out):
+            harness_hook.main()
+        inject_output += inject_out.getvalue()
+    check("docs-gate opt-in inject là note nội bộ không hỏi user",
+          "Docs-gate silent-smart note" in inject_output
+          and "Do not ask the user" in inject_output
+          and old_docs_question_marker not in inject_output
+          and "bổ sung tài liệu" not in inject_output,
+          inject_output[:1600])
+finally:
+    sys.stdin = old_stdin
+    for key, value in old_docs_env.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
 hook_lifecycle_root = SMOKE_DIR / "hook_lifecycle"
 hook_lifecycle_root.mkdir(parents=True, exist_ok=True)
 (hook_lifecycle_root / ".git").mkdir(exist_ok=True)
@@ -4041,12 +4709,18 @@ check("Codex/Gemini rules nhắc refresh profile mỗi prompt",
       and "`preflight_trigger` chạy TRƯỚC" in codex_rules
       and "Harness goal lifecycle" in codex_rules
       and "goal_supervisor" in codex_rules
+      and "Docs-gate chạy `silent_smart`" in codex_rules
       and "refresh profile" in gemini_rules,
       codex_rules[:500])
 check("shared agent policy render đủ Claude/Codex/Gemini",
       all(merge_settings.SHARED_AGENT_RULE_SOURCE in rules
           for rules in (claude_rules, codex_rules, gemini_rules)),
       "\n---codex---\n".join((claude_rules[:300], codex_rules[:300], gemini_rules[:300])))
+check("shared agent policy render docs-gate silent-smart cho Claude/Codex/Gemini",
+      all("Docs-gate chạy `silent_smart`" in rules
+          and "không phát prompt maintenance" in rules
+          for rules in (claude_rules, codex_rules, gemini_rules)),
+      "\n---codex---\n".join((claude_rules[:1200], codex_rules[:1200], gemini_rules[:1200])))
 check("shared agent policy render proactive audit cho Claude/Codex/Gemini",
       all("bảo mật đầy đủ chưa" in rules
           and "harness/git/CI đã chạy chưa" in rules
@@ -4183,6 +4857,17 @@ check("Codex AGENTS merge giữ user-authored section cùng heading nếu không
 merged_twice = merge_settings.lazy_merge_if_needed(home=rules_home)
 check("lazy rules merge idempotent sau stamp",
       not merged_twice and not merge_settings.needs_update(home=rules_home))
+missing_gemini_rules = rules_home / ".gemini" / "GEMINI.md"
+missing_gemini_rules.unlink()
+needs_repair_after_delete = merge_settings.needs_update(home=rules_home)
+repaired_after_delete = merge_settings.lazy_merge_if_needed(home=rules_home)
+repaired_gemini_rules = missing_gemini_rules.read_text(encoding="utf-8") if missing_gemini_rules.exists() else ""
+check("lazy rules merge tự vá all-agent parity dù stamp còn mới",
+      needs_repair_after_delete
+      and repaired_after_delete
+      and "Docs-gate chạy `silent_smart`" in repaired_gemini_rules
+      and "Gemini/Antigravity không có hook prompt" in repaired_gemini_rules,
+      repaired_gemini_rules[:1200])
 bad_rules_home = SMOKE_DIR / "bad_rules_home"
 bad_claude_dir = bad_rules_home / ".claude"
 bad_claude_dir.mkdir(parents=True, exist_ok=True)
@@ -5291,8 +5976,10 @@ check("_run_cmd_safe dùng runtime workspace",
 
 ws_a = (SMOKE_DIR / "runtime-a").resolve()
 ws_b = (SMOKE_DIR / "runtime-b").resolve()
+ws_c = (SMOKE_DIR / "runtime-finops-fresh").resolve()
 ws_a.mkdir(parents=True, exist_ok=True)
 ws_b.mkdir(parents=True, exist_ok=True)
+ws_c.mkdir(parents=True, exist_ok=True)
 (ws_a / "same.py").write_text("MARKER_A = True\n", encoding="utf-8")
 (ws_b / "same.py").write_text("MARKER_B = True\n", encoding="utf-8")
 old_runtime_env = {k: os.environ.get(k) for k in ("WORKSPACE_ROOT", "CLAUDE_PROJECT_DIR", "ANTIGRAVITY_SOURCE_METADATA")}
@@ -5303,7 +5990,8 @@ try:
     block_a, _, _ = st.read_workspace_files(["same.py"])
     hash_a = st._calculate_review_hash(["same.py"], None, None, None, False, "")
     from tools.core import get_runtime_path
-    from agents import get_finops_db_path
+    import agents as agents_mod
+    from agents import get_finops_db_path, get_finops_stats, log_run_to_db, log_step_to_db
     runtime_path_a = get_runtime_path(".harness_cache")
     finops_path_a = get_finops_db_path()
     server.init_db()
@@ -5312,6 +6000,79 @@ try:
     hash_b = st._calculate_review_hash(["same.py"], None, None, None, False, "")
     runtime_path_b = get_runtime_path(".harness_cache")
     finops_path_b = get_finops_db_path()
+    os.environ["CLAUDE_PROJECT_DIR"] = str(ws_c)
+    fresh_finops_db = ws_c / ".harness_finops.db"
+    if fresh_finops_db.exists():
+        fresh_finops_db.unlink()
+    log_run_to_db("smoke-fresh-finops", "schema_smoke", 123)
+    log_step_to_db("smoke-fk-upsert", "manager", "cx/gpt-5.4-mini", 100, 50, 12, False)
+    log_run_to_db("smoke-fk-upsert", "completed", 456)
+    finops_stats_c = get_finops_stats()
+    ws_d = (SMOKE_DIR / "runtime-finops-symlink").resolve()
+    ws_d.mkdir(parents=True, exist_ok=True)
+    victim_finops = SMOKE_DIR / "finops-victim.txt"
+    victim_finops.write_text("keep-me", encoding="utf-8")
+    symlink_finops_skipped = False
+    symlink_finops_path = ws_d / ".harness_finops.db"
+    try:
+        symlink_finops_path.symlink_to(victim_finops)
+    except (OSError, NotImplementedError):
+        symlink_finops_skipped = True
+    os.environ["CLAUDE_PROJECT_DIR"] = str(ws_d)
+    symlink_selected_db = get_finops_db_path()
+    log_run_to_db("smoke-symlink-finops", "schema_smoke", 789)
+    symlink_victim_text = victim_finops.read_text(encoding="utf-8")
+    ws_e = (SMOKE_DIR / "runtime-finops-unwritable-a").resolve()
+    ws_f = (SMOKE_DIR / "runtime-finops-unwritable-b").resolve()
+    ws_e.mkdir(parents=True, exist_ok=True)
+    ws_f.mkdir(parents=True, exist_ok=True)
+    old_agents_os_access = agents_mod.os.access
+    try:
+        agents_mod.os.access = lambda path, mode: False if os.path.abspath(str(path)) in {str(ws_e), str(ws_f)} else old_agents_os_access(path, mode)
+        os.environ["CLAUDE_PROJECT_DIR"] = str(ws_e)
+        fallback_finops_a = get_finops_db_path()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(ws_f)
+        fallback_finops_b = get_finops_db_path()
+    finally:
+        agents_mod.os.access = old_agents_os_access
+    old_finops_path_fn = agents_mod._finops_db_path
+    old_finops_lock_fn = agents_mod._finops_file_lock
+    old_finops_connect_fn = agents_mod._connect_finops_db
+    captured_finops_paths = []
+    path_calls = {"count": 0}
+
+    @contextlib.contextmanager
+    def fake_finops_lock(db_path):
+        captured_finops_paths.append(("lock", db_path))
+        yield
+
+    class FakeFinopsConn:
+        def execute(self, *_args, **_kwargs):
+            return None
+        def commit(self):
+            return None
+        def rollback(self):
+            return None
+        def close(self):
+            return None
+
+    def fake_finops_path():
+        path_calls["count"] += 1
+        return f"C:/tmp/finops-{path_calls['count']}.db"
+
+    def fake_finops_connect(db_path=None):
+        captured_finops_paths.append(("connect", db_path))
+        return FakeFinopsConn()
+
+    try:
+        agents_mod._finops_db_path = fake_finops_path
+        agents_mod._finops_file_lock = fake_finops_lock
+        agents_mod._connect_finops_db = fake_finops_connect
+        agents_mod._with_finops_write(lambda _conn: "ok")
+    finally:
+        agents_mod._finops_db_path = old_finops_path_fn
+        agents_mod._finops_file_lock = old_finops_lock_fn
+        agents_mod._connect_finops_db = old_finops_connect_fn
 finally:
     for key, value in old_runtime_env.items():
         if value is None:
@@ -5324,10 +6085,33 @@ check("core file reads dùng runtime workspace",
 check("runtime cache/finops paths isolate theo workspace",
       runtime_path_a == str(ws_a / ".harness_cache")
       and runtime_path_b == str(ws_b / ".harness_cache")
-      and finops_path_a == str(ws_a / ".harness_finops.db")
-      and finops_path_b == str(ws_b / ".harness_finops.db")
-      and (ws_a / ".harness_finops.db").exists(),
+      and finops_path_a != finops_path_b
+      and ".agent-harness" in finops_path_a
+      and ".agent-harness" in finops_path_b
+      and (Path(finops_path_a)).exists(),
       f"cache=({runtime_path_a}, {runtime_path_b}) finops=({finops_path_a}, {finops_path_b})")
+check("finops schema tự init theo workspace mới",
+      "error" not in finops_stats_c
+      and finops_stats_c.get("recent_runs")
+      and any(run.get("run_id") == "smoke-fresh-finops" for run in finops_stats_c["recent_runs"]),
+      str(finops_stats_c))
+check("finops finalize dùng upsert không đụng foreign key",
+      "error" not in finops_stats_c
+      and any(run.get("run_id") == "smoke-fk-upsert" and run.get("workflow_type") == "completed" for run in finops_stats_c["recent_runs"]),
+      str(finops_stats_c))
+check("finops db symlink trong workspace không bị follow",
+      symlink_finops_skipped
+      or (symlink_selected_db != str(symlink_finops_path) and symlink_victim_text == "keep-me"),
+      f"skipped={symlink_finops_skipped} selected={symlink_selected_db} victim={symlink_victim_text!r}")
+check("finops fallback unwritable vẫn isolate theo workspace hash",
+      fallback_finops_a != fallback_finops_b
+      and ".agent-harness" in fallback_finops_a
+      and ".agent-harness" in fallback_finops_b,
+      f"a={fallback_finops_a} b={fallback_finops_b}")
+check("finops write dùng cùng db_path cho lock và connect",
+      captured_finops_paths == [("lock", "C:/tmp/finops-1.db"), ("connect", "C:/tmp/finops-1.db")]
+      and path_calls["count"] == 1,
+      f"paths={captured_finops_paths} calls={path_calls}")
 
 lesson_ws = (SMOKE_DIR / "lesson-runtime").resolve()
 lesson_ws.mkdir(parents=True, exist_ok=True)

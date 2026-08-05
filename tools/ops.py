@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import sys
 import time
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -83,14 +84,23 @@ def _root() -> Path:
 
 
 def _display_path(value: str) -> str:
-    text = str(value)
-    root = str(_root())
-    home = str(Path.home())
-    if root and text.startswith(root):
-        text = "<workspace>" + text[len(root):]
-    if home and text.startswith(home):
-        text = "~" + text[len(home):]
-    return text.replace("\\", "/")
+    text = str(value).replace("\\", "/")
+
+    def replace_path_prefix(current: str, prefix: str, replacement: str) -> str:
+        normalized_prefix = prefix.replace("\\", "/").rstrip("/")
+        if not normalized_prefix:
+            return current
+        current_cmp = current.lower() if os.name == "nt" else current
+        prefix_cmp = normalized_prefix.lower() if os.name == "nt" else normalized_prefix
+        if current_cmp == prefix_cmp:
+            return replacement
+        if current_cmp.startswith(prefix_cmp + "/"):
+            return replacement + current[len(normalized_prefix):]
+        return current
+
+    text = replace_path_prefix(text, str(_root()), "<workspace>")
+    text = replace_path_prefix(text, str(Path.home()), "~")
+    return text
 
 
 def _home_display_path(path: Path) -> str:
@@ -141,14 +151,20 @@ def _compact_jsonl_tail(path: Path, *, locked: bool = False) -> bool:
     max_bytes = _env_bytes("HARNESS_RUNTIME_LOG_MAX_BYTES", 10_000_000, min_value=1_000_000, max_value=200_000_000)
     keep_bytes = _env_bytes("HARNESS_RUNTIME_LOG_KEEP_BYTES", 5_000_000, min_value=500_000, max_value=max_bytes)
     try:
-        if not path.exists() or path.stat().st_size <= max_bytes:
+        if path.is_symlink() or not path.exists() or path.stat().st_size <= max_bytes:
             return False
         lock_ctx = nullcontext() if locked else _lesson_file_lock(path)
         with lock_ctx:
+            if path.is_symlink():
+                return False
             size = path.stat().st_size
             if size <= max_bytes:
                 return False
-            with path.open("rb") as f:
+            read_flags = os.O_RDONLY
+            if hasattr(os, "O_NOFOLLOW"):
+                read_flags |= os.O_NOFOLLOW
+            fd = os.open(path, read_flags)
+            with os.fdopen(fd, "rb") as f:
                 if size > keep_bytes:
                     f.seek(-keep_bytes, os.SEEK_END)
                 tail = f.read(keep_bytes)
@@ -162,11 +178,79 @@ def _compact_jsonl_tail(path: Path, *, locked: bool = False) -> bool:
                 "original_bytes": size,
                 "kept_bytes": len(tail),
             }
-            path.write_bytes((json.dumps(marker, ensure_ascii=False) + "\n").encode("utf-8") + tail)
+            payload = (json.dumps(marker, ensure_ascii=False) + "\n").encode("utf-8") + tail
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".compact.tmp", dir=str(path.parent))
+            tmp = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(payload)
+                    f.flush()
+                    try:
+                        os.fsync(f.fileno())
+                    except OSError:
+                        pass
+                if tmp.is_symlink():
+                    return False
+                os.replace(tmp, path)
+            finally:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
             return True
     except OSError:
         return False
     return False
+
+
+def _read_jsonl_tail_no_follow(path: Path, limit: int | None = 20) -> list[dict[str, Any]]:
+    if path.is_symlink() or not path.exists():
+        return []
+    try:
+        wanted = max(1, min(200, int(limit if limit is not None else 20)))
+        max_tail_bytes = _env_bytes(
+            "HARNESS_RUNTIME_LOG_READ_TAIL_BYTES",
+            5_000_000,
+            min_value=64_000,
+            max_value=50_000_000,
+        )
+        lock_ctx = _lesson_file_lock(path)
+        with lock_ctx:
+            if path.is_symlink():
+                return []
+            flags = os.O_RDONLY
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            fd = os.open(path, flags)
+            with os.fdopen(fd, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                remaining = f.tell()
+                chunks: list[bytes] = []
+                bytes_read = 0
+                newline_count = 0
+                while remaining > 0 and bytes_read < max_tail_bytes and newline_count <= wanted:
+                    read_size = min(65_536, remaining, max_tail_bytes - bytes_read)
+                    remaining -= read_size
+                    f.seek(remaining)
+                    chunk = f.read(read_size)
+                    chunks.append(chunk)
+                    bytes_read += len(chunk)
+                    newline_count += chunk.count(b"\n")
+        data = b"".join(reversed(chunks)).decode("utf-8", errors="replace")
+    except (OSError, TypeError, ValueError):
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in reversed(data.splitlines()):
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict):
+            redacted = _redact_value(item)
+            rows.append(redacted if isinstance(redacted, dict) else item)
+            if len(rows) >= wanted:
+                break
+    return list(reversed(rows))
 
 
 def _estimate_tokens(text: str) -> int:
@@ -264,7 +348,13 @@ def append_run_ledger(entry: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(payload, ensure_ascii=False, default=str) + "\n"
         with _lesson_file_lock(path):
-            with path.open("a", encoding="utf-8") as f:
+            if path.is_symlink():
+                return
+            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            fd = os.open(path, flags, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write(line)
                 f.flush()
                 try:
@@ -277,49 +367,11 @@ def append_run_ledger(entry: dict[str, Any]) -> None:
 
 
 def _read_ledger(limit: int = 20) -> list[dict[str, Any]]:
-    path = _root() / LEDGER_FILE
-    if not path.exists():
-        return []
-    rows = []
-    try:
-        wanted = max(1, min(200, int(limit)))
-        with _lesson_file_lock(path):
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except (OSError, ValueError):
-        return []
-    for line in reversed(lines):
-        try:
-            item = json.loads(line)
-            if isinstance(item, dict):
-                rows.append(item)
-                if len(rows) >= wanted:
-                    break
-        except json.JSONDecodeError:
-            continue
-    return list(reversed(rows))
+    return _read_jsonl_tail_no_follow(_root() / LEDGER_FILE, limit)
 
 
 def _read_orchestrator(limit: int = 20) -> list[dict[str, Any]]:
-    path = _root() / ORCH_FILE
-    if not path.exists():
-        return []
-    try:
-        wanted = max(1, min(200, int(limit)))
-        with _lesson_file_lock(path):
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except (OSError, ValueError):
-        return []
-    rows = []
-    for line in reversed(lines):
-        try:
-            item = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(item, dict):
-            rows.append(item)
-            if len(rows) >= wanted:
-                break
-    return list(reversed(rows))
+    return _read_jsonl_tail_no_follow(_root() / ORCH_FILE, limit)
 
 
 async def run_ledger(limit: int = 20) -> dict[str, Any]:
@@ -330,6 +382,8 @@ async def run_ledger(limit: int = 20) -> dict[str, Any]:
         "status": "completed",
         "entries": rows,
         "entries_count": len(rows),
+        "events": rows,
+        "events_count": len(rows),
         "file": _display_path(str(_root() / LEDGER_FILE)),
         "lessons": lessons,
         "lessons_count": len(lessons),
@@ -380,7 +434,7 @@ async def goal_runner_control(action: str = "status", prompt: str | None = None,
         lock = _lock_status()
         lock_path = _root() / RUNNER_LOCK_FILE
         owner = lock.get("owner") or {}
-        pid = int(owner.get("pid") or 0) if isinstance(owner, dict) else 0
+        pid = _safe_int(owner.get("pid"), 0) if isinstance(owner, dict) else 0
         if lock["locked"] and pid > 0:
             from .runner import _pid_alive
 
@@ -1245,6 +1299,7 @@ def mcp_process_janitor(
     stale_seconds: float | None = None,
     no_heartbeat_seconds: float | None = None,
     parent_dead_seconds: float | None = None,
+    kill_scope: str = "all",
 ) -> dict[str, Any]:
     """Detect and optionally stop stale duplicate mcp_server.py processes."""
     workspace_token = workspace_scope(Path(root).expanduser().resolve()) if root is not None else nullcontext()
@@ -1268,11 +1323,41 @@ def mcp_process_janitor(
             no_heartbeat_seconds=float(no_hb),
             parent_dead_seconds=float(parent_dead),
         )
+        normalized_kill_scope = str(kill_scope or "all").strip().lower()
+        if normalized_kill_scope not in {"all", "current_workspace", "current_install"}:
+            normalized_kill_scope = "all"
+
+        def _allowed_by_kill_scope(item: dict[str, Any]) -> bool:
+            if normalized_kill_scope == "all":
+                return True
+            reasons = set(item.get("janitor_reasons") or [])
+            if normalized_kill_scope == "current_install":
+                if item.get("current_repo") and "foreign_workspace_heartbeat_stale_over_harness_cap" in reasons:
+                    return True
+            if item.get("scratch") and "legacy_antigravity_scratch_process" in reasons:
+                return True
+            if item.get("heartbeat_same_workspace") and reasons & {
+                "parent_process_dead",
+                "heartbeat_stale_over_workspace_cap",
+                "outdated_stale_mcp_process",
+            }:
+                return True
+            return False
+
         killed: list[dict[str, Any]] = []
+        skipped_by_scope: list[dict[str, Any]] = []
         for item in candidates:
             pid = _safe_int(item.get("pid"))
             if dry_run:
                 killed.append({"pid": pid, "dry_run": True, "reasons": item.get("janitor_reasons", [])})
+                continue
+            if not _allowed_by_kill_scope(item):
+                skipped_by_scope.append({
+                    "pid": pid,
+                    "kill_scope": normalized_kill_scope,
+                    "reasons": item.get("janitor_reasons", []),
+                    "heartbeat_workspace": item.get("heartbeat_workspace"),
+                })
                 continue
             ok, detail = _terminate_pid_tree(pid)
             killed.append({
@@ -1289,6 +1374,7 @@ def mcp_process_janitor(
         return {
             "status": "completed",
             "dry_run": dry_run,
+            "kill_scope": normalized_kill_scope,
             "config": {
                 "max_per_repo": int(max_count),
                 "stale_seconds": float(stale),
@@ -1297,6 +1383,7 @@ def mcp_process_janitor(
             },
             "candidate_count": len(candidates),
             "killed": killed,
+            "skipped_by_scope": skipped_by_scope,
             "runtime": {
                 **runtime,
                 "processes": observed,
@@ -1413,17 +1500,26 @@ async def mcp_inventory(fragmented_only: bool = False) -> dict[str, Any]:
 def _path_mentions_current_server(values: list[str]) -> bool:
     expected = HARNESS_SERVER_FILE.resolve()
     for value in values:
-        text = str(value).strip().strip('"').strip("'")
+        text = str(value).strip()
         if not text:
             continue
-        candidate = _expand_user_path(text)
-        if candidate.name.lower() != "mcp_server.py":
-            continue
-        try:
-            if candidate.resolve(strict=False) == expected:
-                return True
-        except (OSError, RuntimeError):
-            pass
+        candidate_texts = [text]
+        embedded = _first_mcp_server_arg(text)
+        if embedded and embedded not in candidate_texts:
+            candidate_texts.append(embedded)
+        for candidate_text in candidate_texts:
+            candidate = _expand_user_path(str(candidate_text).strip().strip('"').strip("'"))
+            if candidate.name.lower() != "mcp_server.py":
+                continue
+            candidates = [candidate]
+            if not candidate.is_absolute():
+                candidates.append(HARNESS_ROOT / candidate)
+            for candidate_path in candidates:
+                try:
+                    if candidate_path.resolve(strict=False) == expected:
+                        return True
+                except (OSError, RuntimeError):
+                    pass
     return False
 
 
@@ -1579,10 +1675,10 @@ def _claude_hook_status(home: Path) -> dict[str, Any]:
         and expected_hook in hook_command_text(cmd).replace("\\", "/")
         for cmd in post_commands
     )
-    post_profile_ok = any("runtime profile" in cmd.lower() and "mode theo profile" in cmd.lower() for cmd in post_commands)
+    post_profile_ok = any("runtime profile" in hook_command_text(cmd).lower() and "mode theo profile" in hook_command_text(cmd).lower() for cmd in post_commands)
     post_reminder_unsuppressed_ok = any(
-        "runtime profile" in str(spec.get("command") or "").lower()
-        and "mode theo profile" in str(spec.get("command") or "").lower()
+        "runtime profile" in hook_command_text(spec.get("command")).lower()
+        and "mode theo profile" in hook_command_text(spec.get("command")).lower()
         and spec.get("suppressOutput") is False
         for spec in _hook_specs(settings, "PostToolUse")
     )
@@ -1890,13 +1986,19 @@ async def context_budget(include_home: bool = True, verbose: bool = False) -> di
     if duplicate_static_files:
         issues.append(f"Deduped {len(duplicate_static_files)} duplicate static context file(s) by content hash.")
     profile = _feature_snapshot()
+    try:
+        from agents import get_finops_db_path
+        finops_db = Path(get_finops_db_path())
+    except Exception:
+        finops_db = workspace / ".harness_finops.db"
     status_bits = {
         "profile": profile,
         "auto_watch": _auto_watch_status(),
         "finops": {
-            "db": _display_path(str(workspace / ".harness_finops.db")),
-            "exists": (workspace / ".harness_finops.db").exists(),
-            "runs_count": _sqlite_row_count(workspace / ".harness_finops.db", "runs"),
+            "db": _display_path(str(finops_db)),
+            "storage": "trusted_per_workspace_hash",
+            "exists": finops_db.exists(),
+            "runs_count": _sqlite_row_count(finops_db, "runs"),
         },
         "lessons": {
             "local_file": _display_path(str(workspace / ".harness_lessons.jsonl")),
@@ -1939,12 +2041,49 @@ async def context_budget(include_home: bool = True, verbose: bool = False) -> di
     return payload
 
 
+def _quick_mcp_heartbeat_summary() -> dict[str, Any]:
+    try:
+        live_pids = _live_pid_set()
+        heartbeats = _read_mcp_heartbeats(live_pids)
+    except Exception as exc:
+        return {"status": "degraded", "error": f"{type(exc).__name__}: {exc}"}
+    workspace = str(_root().resolve())
+    current = [
+        data for data in heartbeats.values()
+        if str(data.get("workspace") or "") == workspace
+    ]
+    return {
+        "status": "completed",
+        "heartbeat_count": len(heartbeats),
+        "current_workspace_heartbeat_count": len(current),
+        "live_pid_sample": sorted(pid for _, pid in zip(range(20), live_pids)),
+        "note": "Quick heartbeat-only summary; use mcp_process_janitor for a full stale-process scan.",
+    }
+
+
 async def harness_doctor() -> dict[str, Any]:
     """Self-check harness install/runtime readiness."""
-    rc, head, git_err = _run_cmd_safe(["git", "rev-parse", "--short", "HEAD"], cwd=str(_root()))
-    adapters = await agent_adapters()
-    parity = await adapter_parity_doctor()
-    janitor = mcp_process_janitor(dry_run=True)
+    rc, head, git_err = _run_cmd_safe(["git", "rev-parse", "--short", "HEAD"], cwd=str(_root()), timeout=5)
+    fast_timeout = _env_float("HARNESS_DOCTOR_FAST_CHECK_TIMEOUT", 3.0, min_value=1.0, max_value=15.0)
+    parity_timeout = _env_float("HARNESS_DOCTOR_PARITY_TIMEOUT", 25.0, min_value=3.0, max_value=60.0)
+    janitor_timeout = _env_float("HARNESS_DOCTOR_JANITOR_TIMEOUT", 15.0, min_value=3.0, max_value=60.0)
+    started = time.monotonic()
+    try:
+        adapters = await agent_adapters()
+        adapters.setdefault("duration_ms", int((time.monotonic() - started) * 1000))
+    except Exception as exc:
+        adapters = {
+            "status": "degraded",
+            "error": f"{type(exc).__name__}: {exc}",
+            "duration_ms": int((time.monotonic() - started) * 1000),
+        }
+    adapters_map = adapters.get("adapters") if isinstance(adapters.get("adapters"), dict) else {}
+    parity_summary = {
+        "status": "deferred",
+        "reason": "harness_doctor no longer nests adapter_parity_doctor by default; call adapter_parity_doctor separately for full cross-agent parity.",
+        "deep_check_timeout_seconds": parity_timeout,
+    }
+    janitor = _quick_mcp_heartbeat_summary()
     checks = {
         "workspace": _display_path(str(_root())),
         "git": {"ok": rc == 0, "head": head.strip(), "error": git_err},
@@ -1952,18 +2091,34 @@ async def harness_doctor() -> dict[str, Any]:
         "rules_version": _rules_version(),
         "goal_state": bool(load_goal_state()),
         "runner_lock": _lock_status(),
-        "agent_adapters": adapters["adapters"],
-        "adapter_parity": parity["summary"],
+        "agent_adapters": adapters_map,
+        "agent_adapters_status": {
+            "status": adapters.get("status"),
+            "error": adapters.get("error"),
+            "duration_ms": adapters.get("duration_ms"),
+        },
+        "adapter_parity": parity_summary,
+        "adapter_parity_status": {
+            "status": "deferred",
+            "ready": None,
+            "error": None,
+            "duration_ms": 0,
+        },
         "runtime_profile": _feature_snapshot(),
         "auto_watch": _auto_watch_status(),
         "mcp_process_janitor": {
-            "candidate_count": janitor.get("candidate_count"),
-            "runtime_process_count": (janitor.get("runtime") or {}).get("process_count") if isinstance(janitor.get("runtime"), dict) else None,
-            "current_repo_process_count": (janitor.get("runtime") or {}).get("current_repo_process_count") if isinstance(janitor.get("runtime"), dict) else None,
-            "served_current_workspace_process_count": (janitor.get("runtime") or {}).get("served_current_workspace_process_count") if isinstance(janitor.get("runtime"), dict) else None,
-            "outdated_stale_process_count": (janitor.get("runtime") or {}).get("outdated_stale_process_count") if isinstance(janitor.get("runtime"), dict) else None,
+            "status": janitor.get("status"),
+            "error": janitor.get("error"),
+            "candidate_count": None,
+            "runtime_process_count": None,
+            "current_repo_process_count": None,
+            "served_current_workspace_process_count": janitor.get("current_workspace_heartbeat_count"),
+            "outdated_stale_process_count": None,
             "dry_run": True,
-            "config": janitor.get("config"),
+            "config": None,
+            "duration_ms": None,
+            "quick_summary": janitor,
+            "deep_check_timeout_seconds": janitor_timeout,
         },
         "orchestrator_recent": _read_orchestrator(3),
     }
@@ -1974,11 +2129,23 @@ async def harness_doctor() -> dict[str, Any]:
         problems.append("9Router env is missing; LLM tools will degrade/fail")
     if not any(v.get("available") for v in checks["agent_adapters"].values() if isinstance(v, dict)):
         problems.append("no agent CLI adapter detected; goal_runner needs HARNESS_GOAL_AGENT_CMD or claude/gemini/codex")
-    if not parity.get("ready"):
-        problems.append("one or more agent adapters have stale/missing rules or MCP config")
+    for label, payload in (("agent_adapters", adapters), ("mcp_heartbeat_summary", janitor)):
+        if payload.get("status") == "degraded":
+            problems.append(f"{label} degraded: {payload.get('error') or 'unknown error'}")
     if int((checks.get("mcp_process_janitor") or {}).get("candidate_count") or 0) > 0:
         problems.append("stale duplicate MCP process candidates detected; auto janitor should clean them on MCP startup/call")
-    return {"status": "completed", "ready": not problems, "checks": checks, "problems": problems}
+    return {
+        "status": "completed",
+        "ready": not problems,
+        "checks": checks,
+        "problems": problems,
+        "timeouts": {
+            "fast_check_seconds": fast_timeout,
+            "adapter_parity_seconds": parity_timeout,
+            "mcp_process_janitor_seconds": janitor_timeout,
+        },
+        "note": "Fast doctor only. Run adapter_parity_doctor and mcp_process_janitor separately for deeper checks; they are intentionally not nested here to avoid MCP client timeouts.",
+    }
 
 
 def _rules_version() -> dict[str, Any]:

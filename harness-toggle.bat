@@ -183,7 +183,7 @@ function Get-Feature($J, [string]$Name) {
 function Feature-Note([string]$Name) {
     switch ($Name) {
         'llm' { return 'Hard kill-switch: off = no 9Router/model calls at all.' }
-        'finops' { return 'Token/cost SQLite logging. Off reduces DB writes; does not affect model calls.' }
+        'finops' { return 'Token/cost SQLite logging in per-workspace user state. Off reduces DB writes; does not affect model calls.' }
         'hooks' { return 'Client hook bridge. Off = only read-only profile snapshot injection remains; lesson/edit hook work stops.' }
         'lessons' { return 'Lesson memory write/inject/background learning. Off keeps old data but stops new capture.' }
         'auto-pilot' { return 'Contextual auto_trigger checks after edits/final gates.' }
@@ -194,7 +194,7 @@ function Feature-Note([string]$Name) {
         'wiki' { return 'On-demand llmwiki preference marker; no daemon by itself.' }
         'code-index' { return 'On-demand semantic/code index preference marker; builds when requested.' }
         'coordination' { return 'Static cross-session coordinator: sessions, leases, conflict checks; no token use.' }
-        'mcp-janitor' { return 'Automatic stale MCP process janitor. Kills only proven stale/scratch/over-cap mcp_server.py processes; no token use.' }
+        'mcp-janitor' { return 'Automatic stale MCP process janitor. Auto-cleans proven current-workspace stale processes; foreign cleanup needs explicit maintenance opt-in. No token use.' }
         'dashboard' { return 'Manual web dashboard marker; action dashboard start launches server.py.' }
         'mcp-bridges' { return 'Read-only/static MCP tools: install manifest, graph review, adapter parity, MCP inventory, context budget, workflow/UI routers, bug repro guard, Hallmark/Spec Kit, Office bridge, scope guard. No profile toggle needed.' }
         'auto-pilot-mode' { return 'safe = conservative checks, max = aggressive fan-out.' }
@@ -522,7 +522,7 @@ function Show-List {
 @'
 Features you can toggle:
   llm              Hard kill-switch: off = no 9Router/model calls at all.
-  finops           Token/cost SQLite logging. Off reduces DB writes.
+  finops           Token/cost SQLite logging in per-workspace user state. Off reduces DB writes.
   hooks            Client hook bridge. Off = only profile snapshot injection remains.
   lessons          Lesson memory write/inject/background learning.
   auto-pilot       Contextual auto_trigger checks after edits/final gates.
@@ -533,7 +533,7 @@ Features you can toggle:
   wiki             On-demand llmwiki preference marker; no daemon by itself.
   code-index       On-demand semantic/code index preference marker.
   coordination     Static cross-session coordinator: heartbeat, leases, conflict gates.
-  mcp-janitor      Automatic stale MCP process cleanup; no LLM/token use.
+  mcp-janitor      Automatic stale MCP process cleanup for current workspace; no LLM/token use.
   dashboard        Manual web dashboard marker + dashboard start action.
 
 MCP-only/read-only tools, installed by full setup and not toggled here:

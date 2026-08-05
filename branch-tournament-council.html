@@ -1,0 +1,3376 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LazyAgent Branch Tournament Council</title>
+  <meta name="description" content="Hands-free branch tournament plan for LazyAgent with worktree isolation, decision council, team-safe git collaboration, scoring, rollback, and sensitive escalation.">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c1219;
+      --panel: #121a22;
+      --panel-2: #18232d;
+      --text: #f3f7f4;
+      --muted: #9bacaa;
+      --line: #2c3a40;
+      --accent: #10cfc9;
+      --accent-2: #78a8ff;
+      --ok: #62c584;
+      --warn: #f0b64d;
+      --bad: #8f1d16;
+      --radius: 8px;
+      --shadow: 0 2px 10px rgb(0 0 0 / .18);
+      --nav-offset: 84px;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-padding-top: calc(var(--nav-offset, 84px) + 12px);
+    }
+
+    body {
+      margin: 0;
+      font-family: "IBM Plex Sans", "Inter Tight", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background:
+        linear-gradient(180deg, #0c1219 0%, #111b24 48%, #0c1219 100%);
+      color: var(--text);
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .shell {
+      width: min(1180px, calc(100% - 32px));
+      margin: 0 auto;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      clip-path: inset(50%);
+    }
+
+    .stack-gap-sm {
+      margin-top: 16px;
+    }
+
+    .skip-link {
+      position: fixed;
+      top: 10px;
+      left: 10px;
+      z-index: 100;
+      transform: translateY(-160%);
+      border-radius: 8px;
+      padding: 11px 14px;
+      color: #041313;
+      background: var(--accent);
+      font-weight: 900;
+      box-shadow: 0 10px 30px rgb(0 0 0 / .3);
+    }
+
+    .skip-link:focus-visible {
+      transform: translateY(0);
+      outline: 3px solid rgb(255 255 255 / .82);
+      outline-offset: 3px;
+    }
+
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      border-bottom: 1px solid rgb(242 239 229 / .1);
+      background: rgb(12 18 25 / .88);
+      backdrop-filter: blur(18px);
+    }
+
+    .nav-inner {
+      min-height: 72px;
+      display: grid;
+      grid-template-columns: auto 1fr auto;
+      gap: 22px;
+      align-items: center;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      font-weight: 800;
+      letter-spacing: .02em;
+    }
+
+    .brand-mark {
+      position: relative;
+      width: 34px;
+      height: 34px;
+      display: inline-grid;
+      place-items: center;
+      flex: 0 0 auto;
+      border: 1px solid rgb(120 168 255 / .34);
+      border-radius: 9px;
+      color: #e9fffd;
+      background: #16315e;
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / .14);
+      font-family: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+      font-size: 12px;
+      font-weight: 950;
+      letter-spacing: 0;
+    }
+
+    .brand-mark::after {
+      content: "";
+      position: absolute;
+      inset: 7px;
+      border: 1px solid rgb(255 255 255 / .3);
+      border-radius: 6px;
+      pointer-events: none;
+    }
+
+    .nav-links {
+      display: flex;
+      justify-content: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .nav-links a {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      padding: 0 12px;
+      color: #c5d3d1;
+      font-size: 13px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
+    .nav-links a:hover {
+      border-color: rgb(16 207 201 / .34);
+      color: var(--text);
+      background: rgb(16 207 201 / .07);
+    }
+
+    .nav-links a:active {
+      background: rgb(16 207 201 / .12);
+    }
+
+    .nav-links a[aria-current="location"] {
+      border-color: rgb(16 207 201 / .42);
+      color: var(--text);
+      background: rgb(16 207 201 / .1);
+    }
+
+    .mode-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 36px;
+      border: 1px solid rgb(16 207 201 / .22);
+      border-radius: 999px;
+      padding: 0 12px;
+      color: #bdf3ef;
+      background: rgb(16 207 201 / .045);
+      font-size: 13px;
+      font-weight: 750;
+      white-space: nowrap;
+      cursor: default;
+    }
+
+    .brand:focus-visible,
+    .nav-links a:focus-visible,
+    .button:focus-visible {
+      outline: 3px solid rgb(16 207 201 / .9);
+      outline-offset: 3px;
+      border-color: rgb(16 207 201 / .75);
+    }
+
+    main:focus-visible {
+      outline: 3px solid rgb(16 207 201 / .86);
+      outline-offset: 4px;
+    }
+
+    .hero {
+      min-height: auto;
+      display: grid;
+      grid-template-columns: minmax(0, 1.02fr) minmax(320px, .98fr);
+      gap: 28px;
+      align-items: center;
+      padding: 22px 0 24px;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      width: fit-content;
+      border: 1px solid rgb(16 207 201 / .4);
+      border-radius: 999px;
+      padding: 8px 11px;
+      color: #b9fffb;
+      background: rgb(16 207 201 / .09);
+      font-size: 12px;
+      font-weight: 750;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+
+    .pulse {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--accent);
+      box-shadow: 0 0 0 6px rgb(16 207 201 / .14);
+    }
+
+    h1 {
+      max-width: 560px;
+      margin: 12px 0 12px;
+      font-family: "Space Grotesk", "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+      font-size: clamp(28px, 3.3vw, 38px);
+      line-height: 1.14;
+      letter-spacing: 0;
+    }
+
+    .hero-copy {
+      max-width: 620px;
+      color: var(--muted);
+      font-size: clamp(16px, 1.7vw, 18px);
+      line-height: 1.5;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 22px;
+    }
+
+    .button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 46px;
+      border-radius: 999px;
+      border: 1px solid rgb(242 239 229 / .28);
+      padding: 0 18px;
+      font-weight: 800;
+      color: var(--text);
+      background: var(--panel-2);
+      white-space: nowrap;
+    }
+
+    .button.primary {
+      border-color: rgb(16 207 201 / .48);
+      background: var(--accent);
+      color: #041313;
+      box-shadow: 0 0 0 1px rgb(16 207 201 / .16);
+    }
+
+    .button:hover {
+      border-color: rgb(16 207 201 / .34);
+      background: rgb(242 239 229 / .07);
+    }
+
+    .button.primary:hover {
+      background: #35ddd8;
+    }
+
+    .button[aria-disabled="true"] {
+      opacity: .58;
+      pointer-events: none;
+    }
+
+    .button[aria-busy="true"] {
+      cursor: progress;
+    }
+
+    .button[aria-busy="true"]::after {
+      content: "";
+      width: 7px;
+      height: 7px;
+      margin-left: 8px;
+      border-radius: 999px;
+      background: currentColor;
+      opacity: .75;
+    }
+
+    .button:active {
+      transform: translateY(1px);
+    }
+
+    .console {
+      border: 1px solid rgb(242 239 229 / .12);
+      border-radius: var(--radius);
+      max-width: 100%;
+      background: linear-gradient(145deg, rgb(18 26 34 / .98), rgb(7 16 22 / .99));
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+
+    .console-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid rgb(242 239 229 / .1);
+      padding: 13px 14px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .lights {
+      display: flex;
+      gap: 7px;
+    }
+
+    .lights span {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: var(--line);
+    }
+
+    .lights span:nth-child(1) { background: #50616a; }
+    .lights span:nth-child(2) { background: #667984; }
+    .lights span:nth-child(3) { background: #8aa0a8; }
+
+    .tree {
+      padding: 18px;
+      font-family: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+      font-size: 14px;
+      line-height: 1.75;
+      color: #dce8e5;
+      overflow-x: auto;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .tree .muted { color: #96a9a6; }
+    .tree .accent { color: #74fff7; }
+    .tree .ok { color: #8ce1a9; }
+    .tree .warn { color: #ffd079; }
+
+    .tree:focus-visible,
+    .code:focus-visible,
+    .matrix:focus-visible {
+      outline: 3px solid rgb(16 207 201 / .86);
+      outline-offset: 3px;
+    }
+
+    section {
+      padding: 46px 0;
+      border-top: 1px solid rgb(242 239 229 / .08);
+    }
+
+    .section-head {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 10px;
+      max-width: 780px;
+      margin-bottom: 30px;
+    }
+
+    .section-head h2 {
+      margin: 0;
+      font-size: clamp(24px, 2.8vw, 36px);
+      font-family: "Space Grotesk", "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+      line-height: 1.08;
+      letter-spacing: 0;
+    }
+
+    .section-head p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 17px;
+      line-height: 1.55;
+    }
+
+    .grid {
+      display: grid;
+      gap: 16px;
+    }
+
+    .grid.cols-3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .grid.cols-2 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .card {
+      min-height: 100%;
+      border: 1px solid rgb(242 239 229 / .11);
+      border-radius: var(--radius);
+      background: rgb(18 26 34 / .9);
+      padding: 20px;
+    }
+
+    .card h3 {
+      margin: 0 0 9px;
+      font-size: 19px;
+      line-height: 1.2;
+    }
+
+    .card p,
+    .card li {
+      color: var(--muted);
+      line-height: 1.55;
+    }
+
+    .card p {
+      margin: 0;
+    }
+
+    .tag {
+      display: inline-flex;
+      width: fit-content;
+      border-radius: 999px;
+      border: 1px solid rgb(120 168 255 / .32);
+      padding: 6px 9px;
+      margin-bottom: 13px;
+      color: #dce8ff;
+      background: rgb(120 168 255 / .08);
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: .05em;
+      text-transform: uppercase;
+    }
+
+    .flow {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      counter-reset: flow;
+    }
+
+    .step {
+      position: relative;
+      min-height: 150px;
+      border: 1px solid rgb(242 239 229 / .12);
+      border-radius: var(--radius);
+      padding: 16px;
+      background: rgb(24 35 45 / .82);
+      overflow: hidden;
+    }
+
+    .step::before {
+      counter-increment: flow;
+      content: counter(flow, decimal-leading-zero);
+      display: block;
+      margin-bottom: 28px;
+      color: rgb(16 207 201 / .95);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-weight: 900;
+    }
+
+    .step strong {
+      display: block;
+      margin-bottom: 7px;
+    }
+
+    .step span {
+      display: block;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .matrix {
+      width: 100%;
+      border-collapse: collapse;
+      overflow: hidden;
+      border-radius: var(--radius);
+      border: 1px solid rgb(242 239 229 / .12);
+      background: rgb(18 26 34 / .9);
+    }
+
+    .matrix th,
+    .matrix td {
+      border-bottom: 1px solid rgb(242 239 229 / .09);
+      padding: 14px;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    .matrix th {
+      color: #e8f3f0;
+      background: rgb(120 168 255 / .07);
+      font-size: 12px;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+
+    .matrix td {
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    .matrix tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .score {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: center;
+      padding: 12px 0;
+      border-bottom: 1px solid rgb(242 239 229 / .08);
+    }
+
+    .score:last-child {
+      border-bottom: 0;
+    }
+
+    .bar {
+      height: 8px;
+      width: 100%;
+      border-radius: 999px;
+      background: rgb(242 239 229 / .09);
+      overflow: hidden;
+      margin-top: 8px;
+    }
+
+    .bar span {
+      display: block;
+      height: 100%;
+      border-radius: inherit;
+      background: var(--accent);
+    }
+
+    .decision {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      align-items: stretch;
+    }
+
+    .vote {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 13px 0;
+      border-bottom: 1px solid rgb(242 239 229 / .08);
+    }
+
+    .vote:last-child {
+      border-bottom: 0;
+    }
+
+    .badge {
+      border-radius: 999px;
+      padding: 6px 9px;
+      font-size: 12px;
+      font-weight: 900;
+      color: #08100b;
+      background: var(--ok);
+      white-space: nowrap;
+    }
+
+    .badge.warn {
+      background: var(--warn);
+      color: #17120a;
+    }
+
+    .badge.bad {
+      background: var(--bad);
+      color: #fff8f5;
+    }
+
+    .badge.loading {
+      background: var(--accent-2);
+      color: #08131f;
+    }
+
+    .badge.blocked {
+      background: var(--line);
+      color: var(--text);
+    }
+
+    .code {
+      display: block;
+      margin: 0;
+      padding: 18px;
+      border-radius: var(--radius);
+      border: 1px solid rgb(242 239 229 / .11);
+      background: #071016;
+      color: #dce8e5;
+      overflow-x: auto;
+      font-family: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+      font-size: 13px;
+      line-height: 1.65;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .callout {
+      border: 1px solid rgb(16 207 201 / .3);
+      border-radius: var(--radius);
+      padding: 22px;
+      background: linear-gradient(135deg, rgb(16 207 201 / .12), rgb(120 168 255 / .07));
+    }
+
+    .callout strong {
+      display: block;
+      margin-bottom: 8px;
+      font-size: 22px;
+    }
+
+    .rule-list {
+      display: grid;
+      gap: 10px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .rule-list li {
+      display: grid;
+      grid-template-columns: 30px minmax(0, 1fr);
+      gap: 10px;
+      align-items: start;
+      color: var(--muted);
+    }
+
+    .rule-list b {
+      display: inline-grid;
+      place-items: center;
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      color: #fff7ef;
+      background: rgb(16 207 201 / .18);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 12px;
+    }
+
+    .mini {
+      display: inline-flex;
+      align-items: center;
+      width: fit-content;
+      min-height: 26px;
+      border-radius: 999px;
+      border: 1px solid rgb(242 239 229 / .12);
+      padding: 0 9px;
+      color: var(--muted);
+      background: rgb(242 239 229 / .04);
+      font-size: 12px;
+      font-weight: 800;
+    }
+
+    .state-line {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .schema-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .schema-cell {
+      border: 1px solid rgb(242 239 229 / .1);
+      border-radius: 12px;
+      padding: 14px;
+      background: rgb(242 239 229 / .035);
+    }
+
+    .schema-cell strong {
+      display: block;
+      margin-bottom: 5px;
+      font-size: 14px;
+    }
+
+    .schema-cell span {
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .footer {
+      padding: 34px 0 54px;
+      color: var(--muted);
+      border-top: 1px solid rgb(242 239 229 / .08);
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      html {
+        scroll-behavior: smooth;
+      }
+
+      .card,
+      .step,
+      .console {
+        transition: border-color .18s ease, background-color .18s ease;
+      }
+
+      .card:hover,
+      .step:hover {
+        border-color: rgb(16 207 201 / .32);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        scroll-behavior: auto !important;
+        transition-duration: .01ms !important;
+        animation-duration: .01ms !important;
+        animation-iteration-count: 1 !important;
+      }
+
+      .card:hover,
+      .step:hover {
+        transform: none;
+      }
+    }
+
+    @media (max-width: 920px) {
+      html {
+        scroll-padding-top: calc(var(--nav-offset) + 12px);
+      }
+
+      .nav-inner {
+        grid-template-columns: 1fr auto;
+        gap: 8px 14px;
+        padding: 10px 0;
+      }
+
+      .nav-links {
+        grid-column: 1 / -1;
+        justify-content: flex-start;
+        flex-wrap: wrap;
+        gap: 8px;
+        overflow-x: visible;
+      }
+
+      .hero {
+        grid-template-columns: 1fr;
+        min-height: auto;
+        gap: 22px;
+      }
+
+      .grid.cols-3,
+      .grid.cols-2,
+      .decision,
+      .schema-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .matrix {
+        display: block;
+        overflow-x: auto;
+      }
+    }
+
+    @media (max-width: 1100px) {
+      :root {
+        --nav-offset: 0px;
+      }
+
+      .nav {
+        position: static;
+      }
+
+      .nav-inner {
+        grid-template-columns: 1fr auto;
+        gap: 8px 14px;
+        padding: 10px 0;
+      }
+
+      .nav-links {
+        grid-column: 1 / -1;
+        justify-content: flex-start;
+        flex-wrap: wrap;
+        gap: 8px;
+        overflow-x: visible;
+      }
+    }
+
+    @media (max-width: 920px) {
+      .flow {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 560px) {
+      .shell {
+        width: min(100% - 22px, 1180px);
+      }
+
+      .brand span {
+        max-width: 170px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      h1 {
+        font-size: 30px;
+      }
+
+      section {
+        padding: 46px 0;
+      }
+
+      .tree,
+      .code {
+        font-size: 12px;
+      }
+
+      .code {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      .hero-actions {
+        display: grid;
+      }
+
+      .button {
+        width: 100%;
+      }
+
+      .flow {
+        grid-template-columns: 1fr;
+      }
+
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#top">Bỏ qua điều hướng</a>
+  <nav class="nav" aria-label="Page navigation">
+    <div class="shell nav-inner">
+      <a class="brand" href="#top" aria-label="LazyAgent Branch Tournament Council">
+        <span class="brand-mark" aria-hidden="true">LA</span>
+        <span>LazyAgent Council</span>
+      </a>
+      <div class="nav-links">
+        <a href="#architecture">Architecture</a>
+        <a href="#council">Council</a>
+        <a href="#scoring">Scoring</a>
+        <a href="#automation">Automation</a>
+        <a href="#discovery">Discovery</a>
+        <a href="#exploration">Explore</a>
+        <a href="#frontier">Frontier</a>
+        <a href="#tech-upgrade">Tech Map</a>
+        <a href="#api">API</a>
+        <a href="#traceability">Graph</a>
+        <a href="#harness-map">Harness Map</a>
+        <a href="#collaboration">Team Git</a>
+        <a href="#loser-wisdom">Wisdom</a>
+        <a href="#contracts">Contracts</a>
+        <a href="#policy">Policy</a>
+        <a href="#ship">Ship</a>
+      </div>
+      <span class="mode-pill" aria-label="Plan score 10 out of 10">Plan score: 10/10</span>
+    </div>
+  </nav>
+
+  <main id="top" tabindex="-1">
+    <header class="shell hero">
+      <div>
+        <span class="eyebrow"><span class="pulse"></span>Hands-free branch tournament</span>
+        <h1>Cho agent tự rẽ nhánh, tự chấm, tự chọn bản đẹp nhất.</h1>
+        <p class="hero-copy">
+          Một hội đồng quản lý nhiều agent con trong git worktree riêng, tìm nhiều hướng giải quyết và công nghệ khác nhau, tận dụng ý tưởng hay từ nhánh thua, tối ưu để user làm ít nhất có thể trong happy path.
+        </p>
+        <div class="hero-actions">
+          <a class="button primary" href="#ship">Xem checklist build</a>
+          <a class="button" href="#policy">Xem policy tự quyết</a>
+        </div>
+      </div>
+
+      <p id="tournament-summary" class="sr-only">
+        Tournament lazy-9f31 reaches generation 2 with final branch g2-a1 passing at score 94 and council approval 5 of 5.
+      </p>
+      <div class="console" role="region" aria-label="Tournament status preview" aria-describedby="tournament-summary">
+        <div class="console-top">
+          <div class="lights" aria-hidden="true"><span></span><span></span><span></span></div>
+          <span>tournament/status</span>
+        </div>
+        <pre class="tree" tabindex="0"><span class="muted">run</span> lazy-9f31
+generation 1
+  g1-a1 minimal_safe        <span class="ok">[PASS]</span> score 82
+  g1-a2 architecture_clean  <span class="ok">[PASS]</span> score 88 <span class="accent">[SELECTED]</span>
+  g1-a3 security_hardened   <span class="warn">[IDEA]</span> path guard test
+  g1-a4 alternate_tech      <span class="warn">[LOSE]</span> migration risk
+
+extract
+  from g1-a3 smoke_test.py regression case
+
+generation 2
+  g2-a1 winner+extract      <span class="ok">[PASS]</span> score 94 <span class="accent">[FINAL]</span>
+
+finalize
+  council 5/5 approve
+  remote revalidated
+  PR/export gate ready
+  rollback manifest ready
+  cleanup complete</pre>
+      </div>
+    </header>
+
+    <section id="architecture">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Kiến trúc 13 lớp</h2>
+          <p>Plan tổng lấy tinh hoa Graph Engineering nhưng giữ LazyAgent local-first: trước khi rẽ nhánh phải có discovery/radar, sau đó mọi nhánh có contract, artifact, lineage, evaluation và rollback rõ ràng.</p>
+        </div>
+        <div class="flow">
+          <div class="step"><strong>Run Contract</strong><span>Tự sinh objective, protected files, metric, budget, reducer và escalation policy.</span></div>
+          <div class="step"><strong>Solution Discovery</strong><span>BA gate, market/technology radar, adoption score và POC gate trước branch portfolio.</span></div>
+          <div class="step"><strong>Worktree Engine</strong><span>Tạo branch/worktree cô lập, không sửa main workspace.</span></div>
+          <div class="step"><strong>Agent Runner</strong><span>Spawn agent theo strategy khác nhau, timeout và heartbeat.</span></div>
+          <div class="step"><strong>Artifact Ledger</strong><span>Versioned plan, diff, review, metric, decision và execution record.</span></div>
+          <div class="step"><strong>Commit DAG</strong><span>Lineage branch parent/child, hypothesis, score, kept/discarded.</span></div>
+          <div class="step"><strong>Exploration Engine</strong><span>Sinh branch portfolio khác trục: conservative, divergent, adversarial, simplification, synthesis.</span></div>
+          <div class="step"><strong>Frontier Archive</strong><span>Quality-diversity grid, Pareto frontier, automatic curriculum và reusable skill patterns.</span></div>
+          <div class="step"><strong>Review Pipeline</strong><span>Test, auto_trigger, panel_review, conflict check cho từng branch.</span></div>
+          <div class="step"><strong>Decision Council</strong><span>5 judge bỏ phiếu, chọn winner và quyết định extraction.</span></div>
+          <div class="step"><strong>Git Collaboration Guard</strong><span>Fetch remote, bắt drift, external commits, PR/CI gate và mixed-team conflicts.</span></div>
+          <div class="step"><strong>Knowledge Graph</strong><span>Lesson/claim có source, provenance, conflict và bounded context 1-2 hop.</span></div>
+          <div class="step"><strong>Finalizer</strong><span>Apply selected patch, rollback manifest, final review, cleanup và lesson winner.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="council">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Hội đồng thay user quyết định</h2>
+          <p>Không cần người dùng duyệt từng nhánh. Council tự xử normal engineering decisions, chỉ escalate khi có sensitive flags hoặc preflight/BA không đủ thông tin để xác định mục tiêu.</p>
+        </div>
+        <div class="decision">
+          <div class="card">
+            <span class="tag">Quorum</span>
+            <div class="vote"><strong>Engineering Judge</strong><span class="badge">approve</span></div>
+            <div class="vote"><strong>QA Judge</strong><span class="badge">approve</span></div>
+            <div class="vote"><strong>Security Judge</strong><span class="badge">approve</span></div>
+            <div class="vote"><strong>Product BA Judge</strong><span class="badge">approve</span></div>
+            <div class="vote"><strong>Ops Cost Judge</strong><span class="badge">approve</span></div>
+          </div>
+          <div class="card">
+            <span class="tag">Decision JSON</span>
+            <pre class="code">{
+  "decision": "finalize",
+  "winner_branch": "g2-a1",
+  "quorum": "5/5",
+  "ask_user": false,
+  "sensitive_flags": [],
+  "extract_from_losers": [
+    {
+      "branch_id": "g1-a3",
+      "file": "smoke_test.py",
+      "reason": "safe regression test"
+    }
+  ]
+}</pre>
+          </div>
+        </div>
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Winner selection</span>
+            <pre class="code">winner_selection:
+  choose_from_pareto_frontier_only: true
+  highest_total_score_is_not_sufficient: true
+  current_or_old_technology_can_win: true
+  new_technology_can_win_only_with_evidence: true
+  if_scores_close_prefer:
+    - fewer_dependencies
+    - lower_lock_in
+    - simpler_runtime
+    - lower_migration_effort
+    - stronger_rollback_story</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Decision artifact</span>
+            <pre class="code">decision_artifact_must_state:
+  - winning_branch_id
+  - winning_solution_class
+  - winning_technology_choice
+  - remote_mode
+  - council_verified_remote_ref
+  - council_verified_remote_head_sha
+  - why_each_major_branch_lost
+  - loser_ideas_kept
+  - benchmark_or_evidence_summary
+  - rollback_path
+  - whether_more_generations_were_skipped_and_why</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="automation">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Hands-free nhưng không liều</h2>
+          <p>Happy path tự động gần full. Những thứ nhạy cảm bị policy bắt lại để hỏi đúng lúc, không hỏi vặt.</p>
+        </div>
+        <div class="grid cols-3">
+          <article class="card">
+            <span class="tag">Auto</span>
+            <h3>Được tự làm</h3>
+            <p>Tạo branch, spawn agent, review, score, chọn winner, lấy patch nhỏ, rerun checks, final merge nếu sạch.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Escalate</span>
+            <h3>Phải hỏi user</h3>
+            <p>Secret, auth, payment, destructive migration, prod deploy, privacy, license, user dirty conflict, hoặc preflight/BA không đủ thông tin để xác định mục tiêu.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Stop</span>
+            <h3>Không được cố</h3>
+            <p>Security high, test cần credential thật, merge conflict, budget vượt, branch sửa ngoài scope lớn.</p>
+          </article>
+        </div>
+        <div class="callout stack-gap-sm">
+          <strong>Operator-zero principle</strong>
+          <p>Thiết kế này đã được modify để người dùng phải làm ít nhất có thể: harness tự preflight, chia nhánh, điều phối agent, review, chọn winner, lấy ý tưởng từ loser, final check, merge và cleanup. User chỉ bị hỏi khi quyết định thật sự nhạy cảm, có rủi ro mất dữ liệu, hoặc preflight không đủ thông tin để xác định mục tiêu.</p>
+        </div>
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Autonomy preconditions</span>
+            <ul class="rule-list">
+              <li><b>01</b><span>Success phải verify được bằng test, rubric, review hoặc explicit human gate.</span></li>
+              <li><b>02</b><span>Action phải reversible trong isolated worktree hoặc rollback manifest.</span></li>
+              <li><b>03</b><span>Run phải có short horizon, timeout và hard budget trước khi spawn.</span></li>
+              <li><b>04</b><span>Environment phải bounded: protected files, scoped tools, no secret/env leakage.</span></li>
+            </ul>
+          </div>
+          <div class="card">
+            <span class="tag">No autonomy if</span>
+            <p>Nếu không có metric/rubric, không xác định được mục tiêu, task cần credential thật, hoặc finalization có side effect ngoài repo, council chuyển sang `blocked_needs_user` thay vì tự lái.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="discovery">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Solution discovery trước khi rẽ nhánh</h2>
+          <p>Branch tournament không chỉ là cho nhiều agent code cùng một hướng. Trước khi spawn branch, harness phải tìm solution class, pattern thị trường và công nghệ phù hợp, rồi chỉ cho candidate có bằng chứng bước vào tournament.</p>
+        </div>
+        <div class="grid cols-2">
+          <div class="card">
+            <span class="tag">Discovery lifecycle</span>
+            <pre class="code">user_goal
+-> ba_discovery
+-> technology_and_market_research
+-> candidate_solution_cards
+-> adoption_score
+-> bounded_poc_plan
+-> branch_tournament_portfolio</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Profile semantics</span>
+            <pre class="code">solution_discovery_by_profile:
+  off:
+    plan: static_checklist_only
+    start_continue_finalize: blocked_profile_off
+    web_llm: false
+    candidate_artifacts: 0
+  light: static_checklist_only
+  standard: static_checklist_only
+  balanced_plus:
+    research_backed_candidates: true
+    branch_workers_with_caps: true</pre>
+          </div>
+        </div>
+        <div class="grid cols-3 stack-gap-sm">
+          <article class="card">
+            <span class="tag">BA gate</span>
+            <h3>Không research sai domain</h3>
+            <p>Nếu prompt mơ hồ kiểu catalog cho EMS, CRM, CMS hoặc thiếu company type, target user, success metric thì dừng hỏi tối đa 3 câu trước khi research hoặc spawn POC branch.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Candidate radar</span>
+            <h3>Không chỉ tìm đồ mới</h3>
+            <p>Radar luôn so baseline/current stack với smallest safe change, mature library, architecture change, product flow, security/reliability pattern và no-new-dependency path.</p>
+          </article>
+          <article class="card">
+            <span class="tag">POC gate</span>
+            <h3>Công nghệ mới phải chứng minh</h3>
+            <p>New dependency, external service, architecture boundary hoặc performance claim phải có POC nhỏ trong isolated worktree, benchmark/test và rollback path trước khi được thắng.</p>
+          </article>
+        </div>
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Candidate solution card</span>
+            <pre class="code">candidate_solution_card:
+  candidate_type:
+    - current_stack_baseline
+    - mature_library
+    - new_framework_or_service
+    - architecture_change
+    - product_flow_pattern
+    - hybrid_solution
+    - no_new_dependency
+  hypothesis: required
+  adoption_requirements:
+    runtime_support: required
+    license: required
+    security_posture: required
+    maintenance_signal: required
+    migration_effort: required
+    rollback_path: required
+  proof_plan:
+    poc_scope: small_vertical_slice
+    benchmark_metric: required_if_claimed
+    compatibility_check: required</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Boring technology can win</span>
+            <pre class="code">old_or_current_stack_wins_when:
+  - equal_correctness_with_lower_migration_risk
+  - better_security_or_compliance_fit
+  - lower_operational_complexity
+  - lower_cost_or_latency
+  - better_team_or_repo_fit
+  - easier_debugging_and_rollback
+
+new_technology_rejected_when:
+  - no_clear_user_or_business_win
+  - no_clear_engineering_win
+  - benchmark_equal_or_worse_than_baseline
+  - migration_cost_exceeds_measured_benefit
+  - new_candidate_only_wins_on_novelty</pre>
+          </div>
+        </div>
+        <div class="callout stack-gap-sm">
+          <strong>Best proven solution wins.</strong>
+          <p>Council không chọn công nghệ mới vì nó mới. Nếu công nghệ cũ/current stack đạt cùng correctness mà ít rủi ro migration, ít dependency, rollback dễ hơn và vận hành rẻ hơn, nó phải được chọn.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="exploration">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Exploration engine</h2>
+          <p>Mục tiêu là không để nhiều agent đi cùng một luồng. Mỗi branch phải đại diện cho một hướng giải quyết thật sự khác: khác solution class, công nghệ, kiến trúc, UX/product flow, test strategy hoặc failure model.</p>
+        </div>
+        <div class="grid cols-2">
+          <div class="card">
+            <span class="tag">Exploration brief</span>
+            <pre class="code">exploration_brief:
+  generated_before_spawn: true
+  objective: normalized_user_goal
+  current_assumption: baseline_solution_path
+  uncertainty:
+    - root_cause_location
+    - best_module_boundary
+    - best_api_or_ui_shape
+    - cheapest_safe_fix
+  exploration_axes:
+    - conservative
+    - architecture
+    - deletion_simplification
+    - test_repro
+    - ux_product_flow
+    - performance_cost
+    - adversarial_security
+  forbidden:
+    - secret_or_env_change
+    - production_side_effect
+    - unbounded_rewrite
+    - profile_budget_override</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Branch portfolio</span>
+            <pre class="code">branch_portfolio:
+  required_mix_by_profile:
+    off: {}
+    light: {}
+    standard: {}
+    balanced:
+      conservative: 1
+      test_repro: 1
+    review:
+      conservative: 1
+      divergent_architecture: 1
+      deletion_simplification: 1
+    heavy:
+      conservative: 1
+      divergent_architecture: 1
+      adversarial_security: 1
+      deletion_simplification: 1
+    max:
+      conservative: 1
+      divergent_architecture: 1
+      divergent_product_flow: 1
+      adversarial: 1
+      simplification: 1
+  post_generation_synthesis:
+    review: optional_when_top_loser_ideas_exist
+    heavy: required_when_top_loser_ideas_exist
+    max: required_after_each_generation_review
+  no_duplicate_axis_in_same_generation: true
+  require_hypothesis_before_code: true</pre>
+          </div>
+        </div>
+        <div class="grid cols-3 stack-gap-sm">
+          <article class="card">
+            <span class="tag">Controlled random</span>
+            <h3>Random có seed, không bốc đồng</h3>
+            <p>Strategy sampling dùng `seed = hash(run_id, generation, branch_index, axis)`, ghi vào artifact ledger để reproduce được. Nhánh lạ vẫn phải có scope, protected files và stop policy.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Diversity gate</span>
+            <h3>Không cho 2 branch nghĩ y chang</h3>
+            <p>Reject nếu chỉ đổi wording prompt, cùng files, cùng plan và không có hypothesis mới. Branch sibling phải khác ít nhất 2 chiều trong solution class, technology choice, architecture, data/API shape, user flow, test strategy hoặc failure model.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Synthesis branch</span>
+            <h3>Không chỉ chọn winner</h3>
+            <p>Sau mỗi generation, manager tạo nhánh tổng hợp từ winner diff, top loser ideas, rejected risks và novelty findings rồi chấm lại như branch bình thường.</p>
+          </article>
+        </div>
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Branch diversity contract</span>
+            <pre class="code">branch_must_differ_on_at_least_two:
+  - solution_class
+  - technology_or_dependency_choice
+  - architecture_boundary
+  - data_model_or_api_shape
+  - ui_or_product_flow
+  - test_or_repro_strategy
+  - performance_or_cost_strategy
+  - security_failure_model
+  - migration_or_rollback_strategy
+
+reject_as_duplicate_if:
+  - same_solution_class_same_files_same_test_strategy
+  - only_prompt_wording_changed
+  - same_dependency_same_architecture_same_migration_path
+  - no_unique_hypothesis</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Branch archetypes</span>
+            <pre class="code">required_named_branch_archetypes:
+  baseline_current_stack:
+    purpose: prove_the_boring_path
+    can_win_final: true
+  smallest_safe_change:
+    purpose: minimize_blast_radius
+    can_win_final: true
+  divergent_architecture:
+    purpose: challenge_current_boundary
+    can_win_final: true
+  alternate_technology:
+    requires_candidate_solution_card: true
+    requires_poc_when_new_dependency: true
+  product_or_ux_flow:
+    purpose: test_different_user_journey
+  adversarial_security_or_failure:
+    purpose: solve_from_failure_cases</pre>
+          </div>
+        </div>
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Novelty score</span>
+<pre class="code">novelty_score:
+  weight_in_total_score: 15
+  raw_score_max: 22
+  total_score_contribution: min(15, max(0, raw_signal_sum + penalty_sum))
+  hard_fail_penalties_override_clamp: true
+  signals:
+    new_root_cause_found: 5
+    different_file_path_coverage: 3
+    simpler_solution_surface: 3
+    new_test_or_repro_angle: 3
+    better_product_or_api_shape: 4
+    useful_loser_extractable_idea: 4
+  penalties:
+    random_without_hypothesis: -8
+    large_rewrite_without_evidence: -10
+    duplicates_sibling_strategy: -6
+    touches_protected_surface: hard_fail
+  loser_can_win_memory_even_if_patch_loses: true</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Explore exploit loop</span>
+            <pre class="code">generation_behavior:
+  g1:
+    explore_percent: 70
+    exploit_percent: 30
+  g2:
+    explore_percent: 45
+    exploit_percent: 55
+  g3_plus:
+    explore_percent: 25
+    exploit_percent: 75
+  stop_exploring_if:
+    novelty_score_below: 5
+    no_new_extractable_ideas: true
+    winner_stable_for: 2
+  force_synthesis_if:
+    top_loser_ideas_at_least: 2
+    winner_score_above: 80</pre>
+          </div>
+        </div>
+        <div class="grid cols-3 stack-gap-sm">
+          <article class="card">
+            <span class="tag">Use explore</span>
+            <h3>Khi hướng giải chưa chắc</h3>
+            <p>Dùng exploration cho bug root cause mơ hồ, feature/UI/UX có nhiều flow, refactor đổi boundary, performance/cost trade-off hoặc kiến trúc có nhiều phương án.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Skip explore</span>
+            <h3>Khi task rõ và nhỏ</h3>
+            <p>Không exploration cho typo, docs nhỏ, format, fix một dòng, hoặc task có exact command/test path. Khi đó dùng minimal safe branch hoặc static chain.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Escalate</span>
+            <h3>Khi branch lạ đụng rủi ro</h3>
+            <p>Nhánh divergent/adversarial gặp auth/payment/prod/migration/secret/user dirty conflict thì stop ngay, ghi idea card nếu có, không cố extract patch.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="frontier">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Frontier search layer</h2>
+          <p>Để lên tầm đột phá, tournament không chỉ chọn winner. Nó duy trì một archive đa dạng của các hướng giải tốt nhất theo từng niche, rồi dùng archive đó để sinh curriculum, branch mới và skill pattern tái sử dụng.</p>
+        </div>
+        <div class="grid cols-2">
+          <div class="card">
+            <span class="tag">Quality diversity</span>
+            <pre class="code">quality_diversity_archive:
+  algorithm_family: map_elites_style
+  niche_dimensions:
+    - axis
+    - files_or_modules
+    - risk_profile
+    - solution_shape
+    - test_strategy
+    - cost_band
+  keep_per_niche:
+    best_correctness: 1
+    best_simplicity: 1
+    best_novelty: 1
+  update_rule:
+    replace_only_if_pareto_better_or_more_novel: true
+  archive_not_context_dump: true
+  retrieval:
+    max_elites_per_generation: 6
+    require_artifact_ids: true</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Pareto frontier</span>
+            <pre class="code">pareto_frontier:
+  objectives:
+    - correctness
+    - safety
+    - simplicity
+    - novelty
+    - cost
+    - latency
+    - reversibility
+  dominance:
+    hard_fail_never_dominates: true
+    lower_cost_can_tie_break: true
+    simpler_patch_can_beat_higher_score: true
+  council_selection:
+    choose_from_frontier_only: true
+    off_frontier_branch_can_only_contribute_idea_card: true
+  final_winner_requires:
+    - hard_gates_clean
+    - traceability_complete
+    - rollback_manifest_ready</pre>
+          </div>
+        </div>
+        <div class="grid cols-3 stack-gap-sm">
+          <article class="card">
+            <span class="tag">Automatic curriculum</span>
+            <h3>Agent tự chọn bài tiếp theo</h3>
+            <p>Nếu nhiều branch fail cùng một failure class, manager tự tạo micro-task kế tiếp: thêm test, lấy context, thử axis khác hoặc giảm scope. Curriculum không được vượt profile cap.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Skill distillation</span>
+            <h3>Thắng nhiều lần mới thành skill</h3>
+            <p>Pattern chỉ được promote thành reusable skill khi xuất hiện qua nhiều run, có artifact/test/source, và không chứa local secret/debug-only context.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Meta-controller</span>
+            <h3>Điều phối explore hay exploit</h3>
+            <p>Meta-controller đọc frontier trend: nếu novelty cạn thì exploit winner; nếu correctness stuck thì mở adversarial/test axis; nếu cost cao thì mở simplification axis.</p>
+          </article>
+        </div>
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Tree search</span>
+            <pre class="code">tree_search_policy:
+  search_node: branch_attempt
+  expand_if:
+    - unresolved_failure_class
+    - pareto_frontier_not_stable
+    - useful_loser_ideas_exist
+  backtrack_if:
+    - repeated_failure_same_axis
+    - novelty_score_below_threshold
+    - protected_surface_near_miss
+  branch_value:
+    formula: pareto_rank + novelty + extractability - risk - cost
+  max_depth: profile_absolute_generations</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Breakthrough guard</span>
+            <pre class="code">breakthrough_claim_gate:
+  never_claim_breakthrough_from_single_run: true
+  require:
+    - baseline_comparison
+    - reproducible_seed
+    - benchmark_result
+    - ablation_or_counterfactual
+    - cost_and_latency_report
+    - external_failure_case_check
+  public_claim_allowed_only_if:
+    - repeatable_across_repos
+    - beats_code_ab_baseline
+    - no_hidden_human_intervention</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tech-upgrade">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Technology upgrade map</h2>
+          <p>Các công nghệ trong plan hiện tại đủ để build P0/P1, nhưng chưa phải “best possible”. Muốn lên tầm thế giới thì mỗi capability phải có next-gen upgrade path, benchmark gate và cách merge vào LazyAgent hiện tại.</p>
+        </div>
+        <table class="matrix" tabindex="0">
+          <caption class="sr-only">Technology maturity map for upgrading LazyAgent branch tournament capabilities.</caption>
+          <thead>
+            <tr>
+              <th>Capability</th>
+              <th>Hiện tại trong plan</th>
+              <th>Nâng tầm</th>
+              <th>Merge vào LazyAgent</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Solution discovery</td>
+              <td>BA gate + market/technology radar + candidate cards + adoption score.</td>
+              <td>Research-backed solution radar: current stack, old proven tech, modern library, architecture change, product-flow pattern, no-new-dependency path.</td>
+              <td>Manager mới gọi `preflight_trigger`, BA/market route và POC worktree; chỉ `balanced+` mới ghi candidate artifacts.</td>
+            </tr>
+            <tr>
+              <td>Exploration</td>
+              <td>Branch portfolio + diversity gate + novelty score.</td>
+              <td>Quality-diversity archive, Pareto frontier, tree search/backtrack, synthesis branch.</td>
+              <td>Module mới gọi `goal_runner`, `panel_review`, `auto_trigger`; không sửa sâu từng tool cũ.</td>
+            </tr>
+            <tr>
+              <td>Agent interface</td>
+              <td>Agent con nhận prompt strategy và chạy trong worktree.</td>
+              <td>Agent-computer interface riêng: commands ngắn, file navigation, test runner, diff view, structured observation.</td>
+              <td>Bọc quanh `goal_runner`/agent CLI bằng branch worker adapter.</td>
+            </tr>
+            <tr>
+              <td>Memory</td>
+              <td>Loser idea card + winner lesson quarantine/promotion.</td>
+              <td>Skill library kiểu executable pattern: reusable test recipe, patch recipe, review rubric, failure-class fix.</td>
+              <td>Dùng `lesson_curator` làm gate; thêm `skill_pattern` artifact, chưa promote global nếu chưa repeat.</td>
+            </tr>
+            <tr>
+              <td>Evaluation</td>
+              <td>Score rubric + hard gates + panel review.</td>
+              <td>Multi-objective eval: correctness, cost, latency, reversibility, novelty, ablation, baseline A/B comparison.</td>
+              <td>Ghi vào `run_ledger` + artifact ledger; winner không được claim breakthrough nếu thiếu benchmark.</td>
+            </tr>
+            <tr>
+              <td>Context</td>
+              <td>ask_codebase/context_budget + loser summary cap.</td>
+              <td>Graph-grounded context builder: 1-2 hop, edge IDs, uncertainty/conflict, no transcript source of truth.</td>
+              <td>Reuse `llmwiki`/lessons; thêm `knowledge_claim` và `graph_context_pack` tool.</td>
+            </tr>
+            <tr>
+              <td>Safety</td>
+              <td>Sensitive policy + rollback manifest + protected paths.</td>
+              <td>Adversarial branch suite, destructive-action simulator, rollback drill, exploit/regression branch.</td>
+              <td>Reuse `security`, `coordination`, `prod_readiness_gate`; branch lạ chỉ chạy trong isolated worktree.</td>
+            </tr>
+            <tr>
+              <td>Ops</td>
+              <td>Heartbeat, stale janitor, profile caps, FinOps aggregate.</td>
+              <td>Adaptive scheduler: pause/resume branch waves based on CPU/process/LLM timeout/cost trend.</td>
+              <td>Extend `mcp_process_janitor`, `run_ledger`, `policy_profile`; watcher không spawn exploration.</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="grid cols-3 stack-gap-sm">
+          <article class="card">
+            <span class="tag">Not best yet</span>
+            <h3>Plan hiện tại là nền mạnh, chưa phải đỉnh</h3>
+            <p>Nó đã hơn Code A/B nhờ lineage, council, loser wisdom và traceability. Nhưng đột phá thật đến từ frontier archive, skill library, benchmark gate và meta-controller.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Breakthrough metric</span>
+            <h3>Không tự phong đột phá</h3>
+            <p>Muốn gọi breakthrough phải thắng baseline Code A/B lặp lại trên nhiều repo/task, có seed reproduce, ablation, cost report và no hidden human intervention.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Incremental merge</span>
+            <h3>Nâng mà không phá harness</h3>
+            <p>Tất cả phần mới đi qua manager layer. Tool cũ vẫn giữ vai trò: preflight, context, runner, review, ledger, lesson, janitor, profile gate.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="scoring">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Cơ chế thắng thua</h2>
+          <p>Winner không phải branch điểm cao nhất bằng cảm tính. Nó phải qua metric thật, hard gate và vote của council.</p>
+        </div>
+        <div class="grid cols-2">
+          <div class="card">
+            <span class="tag">Score formula</span>
+            <div class="score">
+              <div><strong>Tests pass</strong><div class="bar"><span style="width:100%"></span></div></div>
+              <span>30</span>
+            </div>
+            <div class="score">
+              <div><strong>Panel review clean</strong><div class="bar"><span style="width:67%"></span></div></div>
+              <span>20</span>
+            </div>
+            <div class="score">
+              <div><strong>Security clean</strong><div class="bar"><span style="width:50%"></span></div></div>
+              <span>15</span>
+            </div>
+            <div class="score">
+              <div><strong>Goal alignment</strong><div class="bar"><span style="width:50%"></span></div></div>
+              <span>15</span>
+            </div>
+            <div class="score">
+              <div><strong>Simplicity and maintainability</strong><div class="bar"><span style="width:67%"></span></div></div>
+              <span>20</span>
+            </div>
+            <div class="score">
+              <div><strong>Adoption fit and migration risk</strong><div class="bar"><span style="width:34%"></span></div></div>
+              <span>10</span>
+            </div>
+            <div class="score">
+              <div><strong>Novelty and extractable insight</strong><div class="bar"><span style="width:50%"></span></div></div>
+              <span>15 bonus</span>
+            </div>
+          </div>
+          <div class="card">
+            <span class="tag">Hard gates</span>
+            <ul class="rule-list">
+              <li><b>01</b><span>Critical hoặc high security finding thì branch hard fail, không được thắng.</span></li>
+              <li><b>02</b><span>Test fail không có lý do hợp lệ thì hard fail hoặc phải tự sửa trong generation sau.</span></li>
+              <li><b>03</b><span>Diff ngoài scope, secret, auth, payment, prod hoặc migration nhạy cảm thì council phải escalate.</span></li>
+              <li><b>04</b><span>Merge conflict với main hoặc user dirty changes thì không auto finalize.</span></li>
+              <li><b>05</b><span>Winner phải mergeable, within budget, panel clean và đủ quorum.</span></li>
+              <li><b>06</b><span>Exploration branch không có hypothesis hoặc trùng hướng sibling thì bị reject trước khi chạy.</span></li>
+              <li><b>07</b><span>Công nghệ mới không được thắng nếu thiếu POC, adoption score, benchmark hoặc rollback path.</span></li>
+              <li><b>08</b><span>Công nghệ cũ/current stack thắng nếu đạt cùng correctness nhưng ít migration risk hơn.</span></li>
+            </ul>
+          </div>
+        </div>
+        <div class="grid cols-3 stack-gap-sm">
+          <article class="card">
+            <span class="tag">Example A</span>
+            <h3>Score 91 nhưng thua</h3>
+            <p>Sửa quá nhiều file ngoài scope. Council chặn vì scope creep dù metric kỹ thuật cao.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Example B</span>
+            <h3>Score 87 và thắng</h3>
+            <p>Test pass, diff nhỏ, panel clean, không sensitive và merge được vào main.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Example C</span>
+            <h3>Score 93 nhưng hard fail</h3>
+            <p>Có security high. Security Judge veto, branch không được extract trừ test an toàn.</p>
+          </article>
+        </div>
+        <div class="grid cols-3 stack-gap-sm">
+          <article class="card">
+            <span class="tag">Metric guard</span>
+            <h3>Không thưởng hoạt động giả</h3>
+            <p>Nhiều branch, nhiều token, nhiều review không tự động là tốt. Council chỉ tính value khi correctness, regression risk, cost per success và latency cùng tốt lên.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Layer metrics</span>
+            <h3>Chấm theo tầng</h3>
+            <p>Branch runner chấm runtime/retry, review pipeline chấm finding trend, graph layer chấm claim provenance, finalizer chấm rollback/merge safety.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Partial failure</span>
+            <h3>Không được nói xanh giả</h3>
+            <p>Hết budget, timeout, degraded tool hoặc missing evidence phải trả best artifact + unresolved issues + stop reason, không được finalize bằng văn xuôi mượt.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="policy">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Policy máy đọc được</h2>
+          <p>Profile quyết định độ mạnh. Agent không được tự nâng profile, council không được vượt sensitive policy.</p>
+        </div>
+        <table class="matrix" tabindex="0">
+          <caption class="sr-only">Policy profile limits for branches, generations, auto finalize and patch extraction.</caption>
+          <thead>
+            <tr>
+              <th>Profile</th>
+              <th>Branches</th>
+              <th>Generations</th>
+              <th>Auto finalize</th>
+              <th>Extraction</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>off, light, standard</td>
+              <td>0</td>
+              <td>0</td>
+              <td>Plan checklist only</td>
+              <td>No candidate artifacts</td>
+            </tr>
+            <tr>
+              <td>balanced</td>
+              <td>2</td>
+              <td>1 default / 1 absolute</td>
+              <td>Clean only</td>
+              <td>Disabled</td>
+            </tr>
+            <tr>
+              <td>review</td>
+              <td>3</td>
+              <td>2 default / 3 absolute</td>
+              <td>Clean only</td>
+              <td>Tests and docs</td>
+            </tr>
+            <tr>
+              <td>heavy</td>
+              <td>4</td>
+              <td>3 default / 6 absolute</td>
+              <td>Trusted clean</td>
+              <td>Small safe patches</td>
+            </tr>
+            <tr>
+              <td>max</td>
+              <td>5</td>
+              <td>4 default / 8 absolute</td>
+              <td>Council approved</td>
+              <td>Full safe extraction</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="grid cols-3 stack-gap-sm">
+          <article class="card">
+            <span class="tag">Branch spawn</span>
+            <h3>Không phải đẻ vô hạn</h3>
+            <p>`branches` là số branch candidate tối đa trong một generation. `generations` có default cap và absolute cap. `max` mặc định 4 vòng, chỉ kéo tới 8 khi còn cải thiện thật.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Loop</span>
+            <h3>Adaptive bounded loop</h3>
+            <p>Manager chỉ chạy vòng tiếp nếu winner còn cải thiện đủ điểm, còn budget, không sensitive blocker và council chưa finalize. Score gain dưới 5 thì dừng.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Parallelism</span>
+            <h3>Không chạy tất cả cùng lúc</h3>
+            <p>Branch attempts có thể nhiều, nhưng concurrency phải có cap. Mặc định nên chạy 2 branch song song để tránh nóng máy, timeout MCP và nghẽn 9Router.</p>
+          </article>
+        </div>
+        <div class="callout stack-gap-sm">
+          <strong>Adaptive generation policy</strong>
+          <p>Default cap là mức chạy thường ngày. Absolute cap chỉ mở khi council thấy score còn tăng rõ, còn ý tưởng mới đáng lấy, local tournament budget còn đủ và không có blocker. Sau default cap, tournament taper xuống ít branch hơn thay vì tiếp tục fan-out tối đa.</p>
+        </div>
+        <div class="grid cols-3 stack-gap-sm">
+          <article class="card">
+            <span class="tag">Spec conflict fix</span>
+            <h3>Không bắt user viết program.md</h3>
+            <p>Spec gốc yêu cầu `program.md`. LazyAgent thay bằng run contract tự sinh từ preflight/profile/task, chỉ hỏi user nếu mục tiêu thiếu thông tin hoặc chạm sensitive policy.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Safe rollback</span>
+            <h3>Không reset main workspace</h3>
+            <p>`git reset` chỉ được dùng trong worktree nhánh con đã cô lập. Final vào main luôn là selected patch + dry run + rollback manifest.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Local first</span>
+            <h3>Không ép Docker/Postgres/S3</h3>
+            <p>P0/P1 dùng SQLite/local ledger/worktree. Docker, Postgres, object store, Neo4j chỉ là optional scale-out khi workload chứng minh cần.</p>
+          </article>
+        </div>
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Sensitive policy</span>
+            <pre class="code">autopilot:
+  mode: council
+  ask_user_policy: sensitive_or_insufficient_goal
+  auto_finalize: true
+  dry_run_first: true
+  always_ask_if:
+    - preflight_needs_clarification
+    - ambiguous_goal
+    - sensitive_flag_detected
+  override_precedence:
+    off_light_standard_hard_block: true
+    caller_branch_overrides_cannot_enable_disabled_profile: true
+    caller_budget_overrides_never_exceed_profile_caps: true
+  override_validation:
+    invalid_if_over_absolute_cap: true
+    clamp_to_profile_default_when_unspecified: true
+    reject_before_spawning_on_invalid_override: true
+
+sensitive:
+  always_ask:
+    - secrets
+    - auth
+    - payment
+    - billing
+    - production_deploy
+    - destructive_migration
+    - license_change
+    - privacy_data
+    - user_dirty_conflict</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Optimized budget</span>
+            <pre class="code">generation_policy:
+  default_max_generations:
+    balanced: 1
+    review: 2
+    heavy: 3
+    max: 4
+  absolute_max_generations:
+    balanced: 1
+    review: 3
+    heavy: 6
+    max: 8
+
+branch_policy:
+  reducer_required_before_fanout: true
+  graph_spec_default_concurrency_16: rejected_for_local_default
+  graph_spec_hard_cap_1000_workers: scale_out_only_not_profile_default
+  required_initial_branch_count:
+    balanced: 2
+    review: 3
+    heavy: 4
+    max: 5
+  user_override_precedence:
+    active_profile_off:
+      branch_tournament_plan: static_checklist_only
+      branch_tournament_start_continue_finalize: blocked_profile_off
+    branches_per_generation_below_required_mix: reject_preflight
+    branches_per_generation_above_profile_cap: reject_preflight
+    profile_cap_always_wins: true
+  default_branches_per_generation:
+    balanced: 2
+    review: 3
+    heavy: 4
+    max: 5
+  after_default_cap_branches:
+    review: 2
+    heavy: 2
+    max: 3
+  max_branch_attempts:
+    balanced: 2
+    review: 8
+    heavy: 18
+    max: 32
+  max_parallel_branches:
+    balanced: 1
+    review: 2
+    heavy: 2
+    max: 3
+
+review_budget:
+  max_panel_reviews:
+    balanced: 3
+    review: 10
+    heavy: 22
+    max: 36
+  max_llm_subcalls:
+    balanced: 12
+    review: 40
+    heavy: 90
+    max: 160
+
+runtime_budget:
+  default_minutes:
+    balanced: 12
+    review: 25
+    heavy: 45
+    max: 60
+  absolute_minutes:
+    balanced: 20
+    review: 45
+    heavy: 75
+    max: 120
+
+scope_budget:
+  max_changed_files: 20
+  max_diff_bytes: 200000
+  protected_files_enforced_by_execution_plane: true
+
+exploration_policy:
+  enabled_profiles: [balanced, review, heavy, max]
+  random_seed: run_id_plus_generation
+  max_weird_branch_ratio_percent:
+    balanced: 0
+    review: 20
+    heavy: 30
+    max: 40
+  synthesis_branch:
+    review: optional
+    heavy: after_each_generation_with_loser_ideas
+    max: after_each_generation
+  diversity_gate_required: true
+  novelty_score_records_even_when_branch_loses: true
+
+adaptive_stop:
+  score_gain_below: 5
+  no_new_extractable_ideas: true
+  panel_clean_twice: true
+  winner_stable_for: 2
+  branch_failure_rate_above: 50
+
+adaptive_extend:
+  score_gain_last_round_at_least: 8
+  new_extractable_ideas_at_least: 2
+  local_budget_remaining_at_least: 35
+  panel_findings_decreasing: true
+  branch_failure_rate_below: 35
+  taper_after_default_cap: true</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="api">
+      <div class="shell">
+        <div class="section-head">
+          <h2>MCP API và state machine</h2>
+          <p>Engine cần resume được sau crash, nhìn được toàn bộ cây branch và cleanup được chỉ bằng một tool.</p>
+        </div>
+        <div class="grid cols-2">
+          <div class="card">
+            <span class="tag">Tools</span>
+            <pre class="code">branch_tournament_plan
+branch_tournament_start
+branch_tournament_status
+branch_tournament_continue
+branch_tournament_finalize
+branch_tournament_cleanup
+branch_select_winner
+branch_extract_patches
+branch_artifact_record
+branch_lineage_query
+branch_knowledge_claim
+branch_context_pack
+branch_solution_radar
+branch_technology_discovery
+branch_candidate_poc
+branch_adoption_score
+branch_frontier_archive
+branch_pareto_status
+branch_meta_controller</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Main call</span>
+            <pre class="code">branch_tournament({
+  "task": "...",
+  "files": [],
+  "profile": "review",
+  "check_mode": "safe",
+  "autopilot": "council",
+  "run_contract": "auto",
+  "branches_per_generation": 3,
+  "generations": 2,
+  "finalize": true
+})</pre>
+          </div>
+        </div>
+        <div class="card stack-gap-sm">
+          <span class="tag">State</span>
+          <div class="state-line">
+            <span class="mini">planned</span>
+            <span class="mini">contracted</span>
+            <span class="mini">spawning</span>
+            <span class="mini">coding</span>
+            <span class="mini">recording</span>
+            <span class="mini">reviewing</span>
+            <span class="mini">scoring</span>
+            <span class="mini">selecting</span>
+            <span class="mini">claiming</span>
+            <span class="mini">archiving</span>
+            <span class="mini">frontier</span>
+            <span class="mini">extracting</span>
+            <span class="mini">final_review</span>
+            <span class="mini">finalized</span>
+            <span class="mini">cleaned</span>
+            <span class="mini">blocked</span>
+          </div>
+        </div>
+        <div class="schema-grid stack-gap-sm">
+          <div class="schema-cell"><strong>tournaments</strong><span>run_id, task, profile, status, winner, created_at.</span></div>
+          <div class="schema-cell"><strong>run_contracts</strong><span>objective, protected files, metric, reducer, budget, escalation, stop policy.</span></div>
+          <div class="schema-cell"><strong>branches</strong><span>branch_id, parent_id, git branch, worktree path, strategy, hypothesis.</span></div>
+          <div class="schema-cell"><strong>artifacts</strong><span>artifact_id, run_id, branch_id, type, version, path, diff_hash, source.</span></div>
+          <div class="schema-cell"><strong>commit_lineage</strong><span>commit, parent, status kept/discarded, metric, runtime, memory, environment.</span></div>
+          <div class="schema-cell"><strong>frontier_elites</strong><span>niche key, branch_id, pareto vector, artifact ids, replacement reason.</span></div>
+          <div class="schema-cell"><strong>meta_decisions</strong><span>explore/exploit/simplify/stop choice, input trends, next portfolio.</span></div>
+          <div class="schema-cell"><strong>reviews</strong><span>auto_trigger JSON, panel JSON, tests, findings count.</span></div>
+          <div class="schema-cell"><strong>decisions</strong><span>votes, rationale, selected winner, extracted patches.</span></div>
+          <div class="schema-cell"><strong>knowledge_claims</strong><span>claim, source edge, confidence, supersedes, conflict, lesson promotion state.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="traceability">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Graph Engineering discipline</h2>
+          <p>Đây là phần lấy thẳng tinh hoa từ spec MD: transcript không được làm database. Mọi output quan trọng phải trace được tới objective, plan, artifact, source, graph path, evaluator decision và bounded execution record.</p>
+        </div>
+        <div class="grid cols-2">
+          <div class="card">
+            <span class="tag">Two graphs</span>
+            <h3>Không gộp lineage với memory</h3>
+            <p><strong>Commit DAG</strong> trả lời nhánh nào sinh từ đâu, thử gì, giữ hay bỏ. <strong>Knowledge Graph</strong> trả lời claim/lesson/fact nào có source, conflict và provenance. Hai graph chỉ nối bằng edge link, không trộn chung thành transcript summary.</p>
+          </div>
+          <div class="card">
+            <span class="tag">Reducer gate</span>
+            <h3>Không có reducer thì không fan-out</h3>
+            <p>Manager phải có winner selection contract, score rubric, evidence contract và synthesis strategy trước khi spawn branch. Không được đẻ agent chỉ vì profile cao.</p>
+          </div>
+        </div>
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Run contract</span>
+            <pre class="code">tournament_run_contract:
+  generated_by: preflight_trigger
+  user_written_program_md_required: false
+  objective: normalized_user_goal
+  mutable_files: from_preflight_or_empty
+  protected_files:
+    - .env*
+    - migrations/**
+    - infra/**
+    - user_dirty_files
+  metric:
+    primary: score_contract
+    direction: maximize
+  reducer:
+    required_before_spawn: true
+    winner_selection_contract: council_contract
+    evidence_contract: evaluation_record
+  budget:
+    source: runtime_profile_caps
+    hard_limits_required: true
+  escalation:
+    policy: sensitive_or_insufficient_goal
+  stop:
+    - budget_exhausted
+    - no_score_gain
+    - winner_stable
+    - explicit_user_stop</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Artifact ledger</span>
+            <pre class="code">artifact_record:
+  artifact_id: stable_hash
+  run_id: tournament_run_id
+  branch_id: optional
+  type:
+    - run_contract
+    - plan
+    - diff
+    - review
+    - metric
+    - decision
+    - patch_candidate
+    - rollback_manifest
+    - knowledge_claim
+  version: monotonic
+  source:
+    tool: tool_name
+    agent: agent_id
+    commit: git_hash
+  immutable_after_write: true
+  supersedes: optional_artifact_id
+  append_only_edges:
+    - SUPERSEDES</pre>
+          </div>
+        </div>
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Context builder</span>
+            <pre class="code">graph_context_builder:
+  resolve_task_entities: true
+  max_hops: 2
+  allowed_edges:
+    - PRODUCED
+    - EVALUATED_BY
+    - SUPPORTED_BY
+    - SUPERSEDES
+    - CONTRADICTS
+  include:
+    - current_artifact_versions
+    - recent_verified_claims
+    - conflicts_and_uncertainty
+    - stable_edge_ids
+  forbidden:
+    - whole_graph_dump
+    - full_loser_diff_dump
+    - transcript_as_source_of_truth</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Acceptance test</span>
+            <pre class="code">auditor_can_retrieve:
+  - originating_objective
+  - plan_step
+  - artifact_version
+  - supporting_sources
+  - graph_path_with_edge_ids
+  - evaluator_decision_with_rubric
+  - bounded_execution_record
+without:
+  - chat_transcript_dependency
+  - hidden_prompt_memory
+  - uncited_summary_cache</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="harness-map">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Mapping vào LazyAgent hiện tại</h2>
+          <p>Tournament không thay thế các tool cũ. Nó là manager layer gọi đúng tool ở đúng phase, rồi gom kết quả thành quyết định.</p>
+        </div>
+        <table class="matrix" tabindex="0">
+          <caption class="sr-only">Mapping between current LazyAgent features, tournament usage phases and required changes.</caption>
+          <thead>
+            <tr>
+              <th>LazyAgent feature</th>
+              <th>Tournament dùng khi nào</th>
+              <th>Điều cần chỉnh</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>preflight_trigger + workflow_router</td>
+              <td>Trước khi spawn branch để xác định BA, market research, UI/spec/context route.</td>
+              <td>Không để auto_trigger cuối thay preflight. Nếu BA needs_clarification thì block trước tournament.</td>
+            </tr>
+            <tr>
+              <td>ask_codebase + ask_codebase_health</td>
+              <td>Tạo context pack gọn cho agent con, nhất là task nhiều file hoặc repo lạ.</td>
+              <td>Cache context theo run_id, không để mỗi branch đọc lại toàn repo.</td>
+            </tr>
+            <tr>
+              <td>goal_runner</td>
+              <td>Chạy agent con trong từng worktree với prompt strategy riêng.</td>
+              <td>Lock theo worktree root, truyền tournament_run_id và branch_id vào ledger.</td>
+            </tr>
+            <tr>
+              <td>auto_trigger</td>
+              <td>Hậu kiểm từng branch sau edit và final winner sau extraction.</td>
+              <td>Main watcher ignore `.harness_tournament/**` và `.harness_worktrees/**`; tournament diff collector scan branch worktree bằng run_id + branch_id.</td>
+            </tr>
+            <tr>
+              <td>panel_review</td>
+              <td>Review diff từng branch, rồi final review diff winner.</td>
+              <td>Single-flight key phải tách branch_id để các branch không block nhầm nhau.</td>
+            </tr>
+            <tr>
+              <td>coordination tools</td>
+              <td>Claim file/symbol, detect conflict, chặn final merge nếu user/main thay cùng file.</td>
+              <td>Gắn tournament_run_id, branch_id, parent_branch_id vào heartbeat và events.</td>
+            </tr>
+            <tr>
+              <td>git collaboration guard</td>
+              <td>Run start, branch review, council decision, local patch apply và finalize trong team repo.</td>
+              <td>Fetch remote theo `remote_available`, import external commits, block stale finalist, prefer PR/export khi có branch protection/CI.</td>
+            </tr>
+            <tr>
+              <td>artifact ledger</td>
+              <td>Ghi mọi plan, diff, review, metric, decision, patch candidate và rollback manifest.</td>
+              <td>P0 dùng local JSONL/SQLite; mỗi artifact có id, version, authoring run và supersedes edge.</td>
+            </tr>
+            <tr>
+              <td>commit lineage DAG</td>
+              <td>Truy ancestry, children, leaves, kept/discarded status cho toàn bộ tournament tree.</td>
+              <td>Không cần AgentHub riêng ở P0; index git hash + branch metadata trong DB hiện tại trước.</td>
+            </tr>
+            <tr>
+              <td>reducer gate</td>
+              <td>Chặn branch fan-out nếu chưa có score rubric, evidence contract và synthesis strategy.</td>
+              <td>preflight_trigger hoặc branch_tournament_plan phải tạo reducer contract trước branch_tournament_start.</td>
+            </tr>
+            <tr>
+              <td>mcp_process_janitor</td>
+              <td>Dọn worker treo, worktree stale, branch process cũ sau timeout/crash.</td>
+              <td>Đọc heartbeat trong .harness_tournament/&lt;run_id&gt;/&lt;branch_id&gt;/heartbeat.json.</td>
+            </tr>
+            <tr>
+              <td>lesson memory + lesson_curator</td>
+              <td>Ghi winner lesson, strategy performance và loser wisdom đã được dùng thật.</td>
+              <td>Loser chỉ là quarantined experimental memory, không inject/promote mặc định.</td>
+            </tr>
+            <tr>
+              <td>FinOps + run_ledger</td>
+              <td>Theo dõi cost/time/token từng branch, từng generation và tổng tournament.</td>
+              <td>Thêm aggregate theo run_id để manager biết còn budget hay phải stop.</td>
+            </tr>
+            <tr>
+              <td>prod_readiness_gate</td>
+              <td>Chạy trước auto-finalize khi task liên quan release/prod/security lớn.</td>
+              <td>Mode theo profile, verdict blocker thì council không được tự merge.</td>
+            </tr>
+            <tr>
+              <td>context_budget + context_auditor</td>
+              <td>Giữ prompt branch nhỏ, dedupe loser summaries, tránh nạp full diff mọi nhánh.</td>
+              <td>Winner chỉ nhận Idea Card và patch candidate, không nhận full loser dump.</td>
+            </tr>
+            <tr>
+              <td>knowledge claims + lessons</td>
+              <td>Promote winner lesson và reusable claim sau final pass, không dựa vào chat transcript.</td>
+              <td>Mỗi claim có source edge, confidence, conflict/supersedes metadata và edge id để context builder trích 1-2 hop.</td>
+            </tr>
+            <tr>
+              <td>evaluation harness</td>
+              <td>Chấm correctness, cost, latency, retry, extraction usefulness và false winner rate.</td>
+              <td>Không dùng score tổng đơn độc; more agents = more activity không được tính là value.</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="grid cols-3 stack-gap-sm">
+          <article class="card">
+            <span class="tag">Auto-watch</span>
+            <h3>Không bắt nhầm nhánh con</h3>
+            <p>Main watcher phải prune `.harness_tournament/**` và `.harness_worktrees/**` để không tự review runtime artifacts hoặc branch worktree. Chỉ tournament diff collector được đọc `.harness_worktrees/&lt;run_id&gt;/&lt;branch_id&gt;/**` qua git diff APIs.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Orchestrator</span>
+            <h3>Trace một cây quyết định</h3>
+            <p>Orchestrator ghi causal trace theo generation, branch, diff hash, selected tools, failed tools và council vote.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Existing worktrees</span>
+            <h3>Tận dụng nền đã có</h3>
+            <p>Repo đã có các flow isolated worktree cho patch/test. Tournament nâng nó thành multi-branch manager có state và scoring.</p>
+          </article>
+        </div>
+        <div class="grid cols-3 stack-gap-sm">
+          <article class="card">
+            <span class="tag">Merge now</span>
+            <h3>Reuse được ngay</h3>
+            <p>`auto_trigger`, `panel_review`, `coordination`, `run_ledger`, `lesson_curator`, `mcp_process_janitor`, `context_budget` và worktree helper hiện có đủ làm nền P0/P1.</p>
+          </article>
+          <article class="card">
+            <span class="tag">New adapter</span>
+            <h3>Cần thêm manager layer</h3>
+            <p>Các tool `branch_tournament_*`, artifact ledger, lineage DAG, exploration portfolio và synthesis branch chưa có sẵn; build thành module mới gọi tool cũ, không nhét logic vào từng tool cũ.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Conflict guards</span>
+            <h3>Không để đụng runtime cũ</h3>
+            <p>Watcher chỉ hậu kiểm, không spawn branch. Lesson chỉ promote winner sau final pass. FinOps tính theo run_id. Coordinator lock theo worktree root + branch_id.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="collaboration">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Team Git collaboration guard</h2>
+          <p>Plan không giả định cả team đều cài LazyAgent. Người không dùng harness được xem như external actor; source of truth chung là git remote, PR diff và CI status.</p>
+        </div>
+        <div class="grid cols-2">
+          <div class="card">
+            <span class="tag">Mixed team invariant</span>
+            <pre class="code">If target remote moved after tournament start,
+every old evaluation is advisory only.
+
+No candidate can win until it is replayed
+or rebased on latest target and reviewed again.</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Remote modes</span>
+            <pre class="code">remote_mode:
+  none:
+    no usable remote ref
+  remote_backed:
+    tracking branch + target remote
+  remote_available_non_tracking:
+    detached/non-tracking branch
+    with explicit or discoverable target remote</pre>
+          </div>
+        </div>
+        <div class="grid cols-3 stack-gap-sm">
+          <article class="card">
+            <span class="tag">Run start</span>
+            <h3>Record base truth</h3>
+            <p>Remote-backed runs fetch trước, ghi `base_sha`, `base_remote_ref`, `local_head`, `dirty_tree_hash` và user dirty files. Repo không remote ghi `remote_mode: none` và không gọi `origin/main`.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Before review</span>
+            <h3>Stale review invalidation</h3>
+            <p>Nếu remote target đổi sau `base_sha`, mọi review cũ chỉ còn advisory. Branch finalist phải rebase hoặc merge latest target rồi chạy lại tests, auto_trigger và panel theo profile.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Before finalize</span>
+            <h3>CAS theo workspace</h3>
+            <p>Finalizer lock theo `canonical_repo_root + target_branch`, không theo run_id. Hai tournament cùng finalize một branch thì chỉ một run được vào trạng thái finalizing.</p>
+          </article>
+        </div>
+        <table class="matrix stack-gap-sm" tabindex="0">
+          <caption class="sr-only">Team git collaboration cases and required guards.</caption>
+          <thead>
+            <tr>
+              <th>Case</th>
+              <th>Guard bắt buộc</th>
+              <th>Kết quả</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Teammate không dùng LazyAgent push code</td>
+              <td>Import commit/diff như `external_actor`; không yêu cầu `.harness_*` artifact.</td>
+              <td>LazyAgent re-check theo git diff/PR/CI thay vì local ledger.</td>
+            </tr>
+            <tr>
+              <td>Remote main đổi trước council hoặc finalize</td>
+              <td>Fetch lại, so với `council_verified_remote_head_sha`.</td>
+              <td>Trả `stale_finalist_remote_moved`, không apply patch.</td>
+            </tr>
+            <tr>
+              <td>Force-push hoặc rewrite history</td>
+              <td>Require merge-base và `base_sha` phải là ancestor của fetched remote head.</td>
+              <td>Trả `remote_history_rewritten_blocked`, cần rebase/restart hoặc user decision.</td>
+            </tr>
+            <tr>
+              <td>Detached/non-tracking branch nhưng có `origin/main`</td>
+              <td>Classify `remote_available_non_tracking`; fetch trước latest-remote conflict check.</td>
+              <td>Không dùng stale ref; local patch vẫn ghi `not_finalized_against_remote`.</td>
+            </tr>
+            <tr>
+              <td>Local git repo không có remote</td>
+              <td>Classify `remote_mode: none`; conflict check local head + dirty files.</td>
+              <td>Cho phép local-only patch không finalization remote.</td>
+            </tr>
+            <tr>
+              <td>Policy/CI metadata không query được</td>
+              <td>Direct apply/merge bị block; PR artifact export vẫn được đánh dấu policy-unverified.</td>
+              <td>Trả `policy_unverified_pr_export_only`, không claim merged/finalized.</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Council artifact</span>
+            <pre class="code">decision_artifact_must_state:
+  - remote_mode
+  - council_verified_remote_ref
+  - council_verified_remote_head_sha
+  - remote_fetch_artifact_id
+  - remote_fetch_timestamp
+  - records_not_finalized_against_remote_when_remote_mode_none</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Local patch apply</span>
+            <pre class="code">before_local_patch_apply:
+  git_fetch_required_when_remote_available: true
+  skipped_when_remote_mode_none: true
+  conflict_check_when_remote_available:
+    against_fetched_latest_remote_head
+  conflict_check_when_remote_mode_none:
+    against_local_head_and_dirty_files
+  output_status: not_finalized_against_remote</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="loser-wisdom">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Con thắng vẫn biết con thua định làm gì</h2>
+          <p>Loser Wisdom Extraction giữ lại intent, file map, phần đáng lấy và phần nên né từ toàn bộ cây tournament. Winner nhận bản chưng cất/rank, không đọc rác full diff.</p>
+        </div>
+        <div class="grid cols-2">
+          <div class="card">
+            <span class="tag">Idea card</span>
+            <pre class="code">{
+  "branch_id": "g1-a3",
+  "generation": 1,
+  "strategy": "security_hardened",
+  "intent": "Harden path validation",
+  "files_touched": [
+    "tools/analysis.py",
+    "tools/ops.py",
+    "smoke_test.py"
+  ],
+  "extractable": [
+    "smoke_test.py symlink case"
+  ],
+  "visibility": "local_run_pool",
+  "share_target": "repo_or_pr_sanitized_board",
+  "avoid": [
+    "large shared resolver refactor"
+  ]
+}</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Winner memory</span>
+            <h3>Prompt thế hệ sau</h3>
+            <p>Winner nhận summary từ mọi loser đã kết thúc trong tournament: nhánh cùng generation, nhánh generation trước, nhánh bị timeout nếu có idea card hợp lệ.</p>
+            <div class="state-line">
+              <span class="mini">generation</span>
+              <span class="mini">branch id</span>
+              <span class="mini">intent</span>
+              <span class="mini">files touched</span>
+              <span class="mini">extractable</span>
+              <span class="mini">avoid</span>
+              <span class="mini">risk</span>
+            </div>
+          </div>
+        </div>
+        <div class="grid cols-3 stack-gap-sm">
+          <article class="card">
+            <span class="tag">Scope</span>
+            <h3>Không chỉ nhánh song song</h3>
+            <p>Manager gom idea card từ toàn bộ loser pool theo run_id: sibling branches, ancestors bị loại, generation cũ và branch partial có metadata đủ sạch.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Ranking</span>
+            <h3>Chỉ đưa phần đáng lấy</h3>
+            <p>Loser ideas được rank theo score, risk, files overlap, novelty và khả năng extract. Winner không nhận idea trùng, rủi ro hoặc lệch scope.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Cap</span>
+            <h3>Không làm phình context</h3>
+            <p>Mỗi generation chỉ inject top ideas đã dedupe và patch candidates nhỏ. Full loser diff chỉ để manager đọc khi cần extract.</p>
+          </article>
+        </div>
+        <div class="grid cols-3 stack-gap-sm">
+          <article class="card">
+            <span class="tag">Message board</span>
+            <h3>Học từ discarded work</h3>
+            <p>Mỗi loser ghi append-only post: hypothesis, failure, summary, extractable patch và related commits. Winner đọc post đã rank, không copy transcript.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Claim boundary</span>
+            <h3>Idea không phải lesson</h3>
+            <p>Loser idea chỉ là experimental memory trong run. Nó chỉ thành knowledge claim/lesson khi winner thật sự dùng, final pass và có source artifact.</p>
+          </article>
+          <article class="card">
+            <span class="tag">Conflict aware</span>
+            <h3>Giữ cả điều mâu thuẫn</h3>
+            <p>Claim mâu thuẫn không bị xóa; graph ghi `CONTRADICTS` hoặc `SUPERSEDES`, để agent sau biết vì sao một hướng bị bỏ.</p>
+          </article>
+        </div>
+        <div class="card stack-gap-sm">
+          <span class="tag">Handoff prompt</span>
+          <pre class="code">Tournament Memory
+- Winner so far: g1-a2, because tests pass and diff is cleaner.
+- Global loser pool:
+  - g1-a1 minimal_safe: smaller config change, no patch needed.
+  - g1-a3 security_hardened: add symlink escape regression test.
+  - g0-a2 test_first: keep null-byte path test idea from prior generation.
+- File map: smoke_test.py is extractable, tools/ops.py refactor is risky.
+- Do not repeat: large shared resolver rewrite for this small hardening pass.</pre>
+        </div>
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Cross-user sharing</span>
+            <h3>Thấy ý tưởng của user khác khi nào?</h3>
+            <p>Cùng run hoặc cùng máy thì đọc local loser pool. Khác user/khác máy thì thấy tự động sau khi repo/global policy bật shared loser wisdom; không cần bấm publish từng run và không đọc lén `.harness_*` local của máy khác.</p>
+          </div>
+          <div class="card">
+            <span class="tag">Poisoning guard</span>
+            <h3>Không để idea rác thành memory</h3>
+            <p>Cross-user card luôn là idea, không phải instruction. Card phải có canonical repo identity, source commit reachable từ target/PR, risk label, expiry/supersedes policy, byte cap, secret redaction và curator gate trước khi được inject.</p>
+          </div>
+        </div>
+        <div class="card stack-gap-sm">
+          <span class="tag">Shared loser wisdom contract</span>
+          <pre class="code">shared_loser_wisdom_contract:
+  default_visibility: policy_controlled
+  hands_free_goal:
+    no_per_run_prompt: true
+    no_manual_publish_button: true
+    setup_once_then_auto: true
+  policy_sources:
+    - trusted_repo_config_lazyagent_json
+    - global_harness_features
+    - full_setup_default_profile
+  safe_builtin_default:
+    read_shared_board: true
+    publish_shared_board: local_only_until_policy_enables_auto_publish
+  share_channels:
+    repo_shared: .lazyagent/wisdom/loser-ideas.jsonl
+    pr_shared: pr_comment_or_artifact
+  publish_precedence:
+    policy_enabled_auto_publish_wins_over_per_run_prompting: true
+    trusted_repo_policy_allows_board_is_enough_after_setup: true
+    no_current_run_opt_in_required: true
+    if_no_policy_enables_publish: local_only_and_no_user_prompt
+    repo_visible_publish_requires_trusted_repo_artifact: true
+  repo_policy_trust:
+    config_commit_reachable_from_protected_target_branch: true
+    approved_by_code_owner_or_repo_admin: true
+    repo_shared_path_matches_allowed_path_exact: true
+    applies_to_global_and_full_setup_publish: true
+  auto_publish_policy:
+    enabled_values: [repo_shared_safe, pr_shared_safe, both_safe]
+    default_for_full_setup: repo_shared_safe
+    blocked_even_when_enabled_if:
+      - secret_or_env_detected
+      - raw_prompt_or_transcript_present
+      - full_diff_dump_present
+      - protected_file_touched
+      - missing_source_commit_for_shared_card
+      - repo_shared_path_invalid_or_overridden
+      - repo_shared_path_symlink_or_gitlink_rejected
+  repo_shared_path_safety:
+    allowed_path_exact: .lazyagent/wisdom/loser-ideas.jsonl
+    lstat_every_path_component: true
+    race_safe_open_required: true
+    no_follow_every_component_and_final_file: true
+    reverify_inode_before_commit_or_stage: true
+    reject_symlink_gitlink_submodule: true
+    resolved_path_stays_inside_repo_root: true
+  publish_isolation:
+    never_mix_board_write_into_selected_user_patch: true
+    never_stage_board_file_silently: true
+    output: dedicated_lazyagent_wisdom_branch_or_pr
+  append_only_publish_cas:
+    base_board_blob_sha_recorded: true
+    fetch_latest_board_before_publish: true
+    dedupe_by: [idea_id, source_commit, patch_hash]
+    push_only_if_remote_head_matches_expected: true
+    on_conflict: retry_once_or_pending_artifact
+  repo_identity:
+    canonical_remote_url_or_repo_uuid_match: true
+    repo_shared_base_commit_reachable_from_current_target_lineage: true
+    repo_shared_loser_commit_may_be_non_target_if_provenance_valid: true
+    repo_shared_card_requires: [base_sha, source_branch_or_run_id, patch_hash_or_artifact_hash]
+    non_target_ref_requires_trusted_allowlist: true
+    curator_artifact_approves_cross_ref_card: true
+    pr_shared_source_commit_reachable_from_active_pr_head: true
+    forks_default_to_quarantine: true
+  shared_board_ingestion:
+    streaming_parser_only: true
+    max_repo_shared_board_bytes: 1048576
+    max_cards_scanned_per_run: 200
+    max_line_bytes: 4096
+    skip_oversized_line_or_card_and_continue: true
+  publish_allowed_only_if:
+    - shared_cards_source_commit_present
+    - patch_hash_optional
+    - no_raw_prompt_or_transcript
+    - no_full_diff_dump
+    - secret_redaction_passed
+    - risk_label_present
+  injection_policy:
+    require_same_repo_identity: true
+    require_relevance_to_current_task_or_files: true
+    require_curator_gate_for_cross_user_cards: true
+    max_cross_user_cards_in_prompt: 5
+    max_cross_user_bytes_in_prompt: 4000
+    max_cross_user_bytes_per_card: 1200
+    skip_oversized_card_and_continue: true
+    pre_injection_revalidation:
+      repo_shared:
+        base_sha_reachable_from_current_target_lineage: true
+        patch_hash_or_artifact_hash_matches_card: true
+        loser_commit_not_required_to_be_target_reachable: true
+        non_target_ref_requires_trusted_allowlist: true
+        curator_artifact_approves_cross_ref_card: true
+      pr_shared:
+        active_pr_identity_must_match_card_pr_identity: true
+        source_commit_reachable_from_active_pr_head: true
+        pr_base_matches_current_target_policy: true
+    show_as_idea_not_instruction: true</pre>
+        </div>
+        <div class="card stack-gap-sm">
+          <span class="tag">One-time setup</span>
+          <pre class="code">{
+  "shared_loser_wisdom": {
+    "read_shared_board": true,
+    "publish_shared_board": "repo_shared_safe",
+    "repo_shared_path": ".lazyagent/wisdom/loser-ideas.jsonl",
+    "repo_shared_path_configurable": false,
+    "no_per_run_prompt": true,
+    "requires_trusted_repo_policy": true,
+    "publish_isolation": "dedicated_lazyagent_wisdom_branch_or_pr",
+    "max_repo_shared_board_bytes": 1048576,
+    "max_cards_scanned_per_run": 200,
+    "max_cross_user_cards_in_prompt": 5,
+    "max_cross_user_bytes_in_prompt": 4000
+  }
+}</pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="contracts">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Implementation contracts</h2>
+          <p>Những rule này đóng các điểm mơ hồ để dev có thể build engine mà không phải tự đoán behavior.</p>
+        </div>
+        <div class="grid cols-2">
+          <div class="card">
+            <span class="tag">Trace invariant</span>
+            <pre class="code">traceability_invariant:
+  every_important_output_links_to:
+    - objective
+    - run_contract
+    - plan_step
+    - artifact_version
+    - source_or_inference_marker
+    - evaluator_decision
+    - execution_record
+  reject_if:
+    - output_only_exists_in_chat
+    - no_rubric_for_evaluation
+    - no_source_for_claim
+    - no_budget_record_for_run</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Reducer before fan-out</span>
+            <pre class="code">fanout_contract:
+  reducer_required_before_spawn: true
+  reducer_schema:
+    score_rubric: score_contract
+    evidence_required:
+      - diff
+      - tests
+      - review_findings
+      - execution_record
+    synthesis_outputs:
+      - winner_branch
+      - extracted_patches
+      - discarded_rationale
+      - unresolved_issues
+  refuse_launch_if_missing: true</pre>
+          </div>
+        </div>
+
+        <div class="grid cols-2">
+          <div class="card">
+            <span class="tag">Score rubric</span>
+            <pre class="code">score_contract:
+  tests:
+    all_pass: 30
+    relevant_pass_but_optional_fail: 18
+    no_tests_found_static_ok: 12
+    fail: hard_fail
+  panel_review:
+    approve_zero_findings: 20
+    low_only: 14
+    medium_fixable: 8
+    high_or_critical: hard_fail
+  security:
+    no_findings: 15
+    low_only: 9
+    medium_unresolved: 3
+    high_or_critical: hard_fail
+  simplicity:
+    diff_under_300_lines: 10
+    diff_300_to_900_lines: 6
+    diff_over_900_lines: 2
+  maintainability:
+    no_new_shared_complexity: 10
+    small_local_abstraction: 6
+    hard_to_reverse_abstraction: 2
+  goal_alignment:
+    council_static_match: 10
+    product_judge_approve: 5</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Council execution</span>
+            <pre class="code">council_contract:
+  default: static_first
+  llm_allowed_profiles: [review, heavy, max]
+  quorum:
+    finalize: 4_of_5
+    extract_patch: 3_of_5
+    extend_generation: 4_of_5
+  veto:
+    security_high: security_judge
+    tests_fail: qa_judge
+    scope_creep: product_judge
+    budget_exceeded: ops_judge
+  llm_failure_fallback:
+    use_static_votes: true
+    downgrade_to_safe: true
+    never_auto_merge_on_split_vote: true</pre>
+          </div>
+        </div>
+
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Lineage node</span>
+            <pre class="code">commit_lineage_node:
+  branch_id: required
+  parent_branch_id: optional
+  commit_hash: required_after_candidate_commit
+  hypothesis: required
+  strategy: required
+  diff_hash: required
+  metric_score: optional
+  status:
+    - active
+    - kept
+    - discarded
+    - crashed
+    - extracted
+  links:
+    artifacts: []
+    evaluations: []
+    message_posts: []
+  reset_allowed_only_inside_isolated_worktree: true</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Knowledge claim</span>
+            <pre class="code">knowledge_claim_contract:
+  claim_id: stable_hash
+  text: required
+  source_edge_required: true
+  inference_allowed_if_marked: true
+  confidence: 0_to_1
+  provenance:
+    run_id: required
+    artifact_id: required
+    branch_id: optional
+  edges:
+    - SUPPORTED_BY
+    - CONTRADICTS
+    - SUPERSEDES
+  promotion:
+    loser_claim: quarantine
+    winner_used_claim: eligible_after_final_pass
+    global_lesson: curator_gate_required</pre>
+          </div>
+        </div>
+
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Budget formula</span>
+            <pre class="code">local_budget_remaining:
+  source: local_tournament_budget
+  router_quota: not_required
+  percent_scale: 0_to_100
+  input_validation:
+    required_dimensions_must_exist: true
+    missing_or_nan_required_dimension: invalid_budget_blocked
+    null_required_dimension: invalid_budget_blocked
+    reject_boolean_required_dimension: true
+    require_finite_number_before_clamp: true
+    reject_positive_or_negative_infinity: true
+    clamp_numeric_inputs_to_0_100: true
+    reject_strings_and_objects: true
+  formula_percent_0_to_100: min(
+    runtime_remaining_percent_0_to_100,
+    branch_attempt_remaining_percent_0_to_100,
+    panel_review_remaining_percent_0_to_100,
+    llm_subcall_remaining_percent_0_to_100,
+    diff_size_remaining_percent_0_to_100
+  )
+  extend_generation_only_if:
+    local_budget_remaining_at_least: 35</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Strategy mapping</span>
+            <pre class="code">strategy_router:
+  ui_ux:
+    - minimal_safe
+    - ui_ux_polish
+    - accessibility_first
+    - performance_focused
+  bug:
+    - test_first
+    - root_cause
+    - minimal_safe
+    - regression_guard
+  refactor:
+    - compatibility_preserving
+    - architecture_clean
+    - delete_dead_code
+  security:
+    - security_hardened
+    - test_first
+    - minimal_safe</pre>
+          </div>
+        </div>
+
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Exploration branch</span>
+            <pre class="code">exploration_branch_contract:
+  branch_id: required
+  generation: required
+  axis:
+    - conservative
+    - divergent_architecture
+    - deletion_simplification
+    - test_repro
+    - ux_product_flow
+    - performance_cost
+    - adversarial_security
+    - synthesis
+  hypothesis: required
+  expected_difference_from_baseline:
+    - different_files
+    - different_module_boundary
+    - different_solution_class
+    - different_technology_choice
+    - different_test_strategy
+    - different_user_flow
+    - different_failure_model
+  diversity_gate:
+    min_distinct_difference_dimensions_from_baseline: 2
+    dimensions:
+      - solution_class
+      - technology_choice
+      - module_boundary
+      - files_touched
+      - test_strategy
+      - user_flow
+      - failure_model
+  random_seed: run_id_plus_generation_plus_branch_index
+  allowed_scope: from_run_contract
+  reject_before_spawn_if:
+    - missing_hypothesis
+    - duplicates_sibling_axis
+    - same_files_same_plan_as_sibling
+    - distinct_difference_dimensions_lt_2
+    - protected_files_touched
+    - budget_over_profile_cap</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Research to tournament</span>
+            <pre class="code">research_to_tournament_bridge:
+  required_branch_types_when_research_ran:
+    balanced:
+      - baseline_current_stack
+      - best_non_baseline_candidate
+    review:
+      - baseline_current_stack
+      - best_adoption_score_candidate
+      - lowest_migration_candidate
+  branch_slot_reconciliation:
+    branch_type_and_exploration_axis_share_same_slot: true
+    branch_metadata_must_record:
+      - branch_type
+      - exploration_axis
+      - candidate_id_or_baseline_marker
+      - why_this_slot_satisfies_required_type_and_axis
+  no_valid_non_baseline_candidate:
+    never_choose_failed_candidate: true
+    balanced_fallback:
+      slot_1: baseline_current_stack
+      slot_2: smallest_safe_change_or_test_repro_inside_current_stack
+    status_if_no_safe_branch_possible: blocked_no_valid_non_baseline_candidate</pre>
+          </div>
+        </div>
+
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Synthesis branch</span>
+            <pre class="code">synthesis_branch_contract:
+  created_after: generation_review
+  input_artifacts:
+    - winner_diff
+    - top_loser_idea_cards
+    - rejected_risks
+    - novelty_findings
+    - unresolved_issues
+  max_loser_ideas: 8
+  max_patch_candidates: 3
+  output_artifacts:
+    - combined_patch_candidate
+    - extracted_tests
+    - kept_design_decisions
+    - discarded_reasoning
+  must_rerun:
+    - tests
+    - auto_trigger
+    - panel_review_if_profile_allows
+  cannot_auto_finalize_if:
+    - split_vote
+    - unresolved_medium_plus_finding
+    - conflict_with_user_dirty_files</pre>
+          </div>
+        </div>
+
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Frontier archive</span>
+<pre class="code">frontier_archive_record:
+  elite_id: stable_hash
+  elite_version: monotonic_required
+  niche_key:
+    axis: required
+    module: required
+    risk_band: required
+    solution_shape: required
+    test_strategy: required
+    cost_band: required
+  branch_id: required
+  artifact_ids: required
+  pareto_vector:
+    correctness: 0_to_100
+    safety: 0_to_100
+    simplicity: 0_to_100
+    novelty: 0_to_100
+    cost: lower_is_better
+    latency: lower_is_better
+    reversibility: 0_to_100
+  replacement_reason: optional
+  atomic_upsert:
+    key: niche_key
+    empty_niche_expected_version: null
+    insert_if_absent_requires_expected_null: true
+    expected_current_elite_version_required: true
+    deterministic_tie_breakers:
+      - dominates_pareto_vector
+      - lower_risk
+      - lower_cost
+      - earlier_artifact_id
+    stale_writer_records_rejected_edge: true
+    append_only_replacement_history: true
+  archived_loser_allowed: true
+  inject_as_context_only_by_id: true</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Meta controller</span>
+            <pre class="code">meta_controller_policy:
+  inputs:
+    - pareto_frontier_delta
+    - novelty_trend
+    - repeated_failure_classes
+    - cost_per_success
+    - branch_timeout_rate
+  cold_start:
+    if_no_prior_frontier_or_evaluation:
+      choose: bounded_explore
+      only_if:
+        - reducer_contract_valid
+        - branch_portfolio_valid
+        - budget_valid
+      otherwise: blocked
+  choose_next_mode:
+    exploit_if:
+      winner_stable_for: 2
+      novelty_trend: flat
+    explore_if:
+      correctness_stuck: true
+      frontier_has_empty_niches: true
+    simplify_if:
+      cost_per_success_high: true
+      diff_size_rising: true
+    stop_if:
+      budget_low_or_no_frontier_gain: true
+  writes_decision_artifact: true</pre>
+          </div>
+        </div>
+
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Evaluation record</span>
+            <pre class="code">evaluation_record:
+  evaluation_id: stable_hash
+  branch_id: required
+  rubric_id: required
+  metrics:
+    correctness: 0_to_100
+    regressions: count
+    cost_per_success: numeric
+    latency_ms: numeric
+    retry_count: numeric
+    extraction_usefulness: 0_to_100
+    false_winner_risk: 0_to_100
+  guardrails:
+    more_agents_is_not_value: true
+    fluent_partial_failure_is_defect: true
+  verdict:
+    - pass
+    - fail
+    - blocked
+    - degraded</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Reviewer schema</span>
+            <pre class="code">reviewer_result_contract:
+  verdict: approve_or_request_changes_or_blocked
+  findings:
+    - criterion_id: required
+      location: file_line_or_artifact_id
+      defect: required
+      severity: low_medium_high_critical
+      suggested_fix: required
+  blind_spots: []
+  evidence_artifacts: []
+  looks_good_without_schema: invalid
+  approve_allowed_with_empty_findings: true</pre>
+          </div>
+        </div>
+
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Patch extraction</span>
+            <pre class="code">patch_extraction_contract:
+  unit: git_hunk
+  max_lines_per_patch: 120
+  max_files_per_extraction: 3
+  allowed:
+    - regression_tests
+    - small_helper
+    - edge_case_guard
+    - docs
+    - accessibility_fix
+  blocked:
+    - large_architecture_rewrite
+    - secret_or_env_change
+    - risky_migration
+    - unreviewed_generated_code
+  conflict_handling:
+    unit: git_hunk
+    on_hunk_conflict: skip_conflicting_hunk_only
+    keep_non_conflicting_hunks: true
+    record_skipped_hunk_reason: true
+    rerun_checks_after_partial_extract: true
+    if_partial_extract_checks_fail:
+      revert_extracted_hunks_from_that_candidate: true
+      mark_patch_candidate_rejected: true
+      block_finalization_until_clean: true
+  after_extract:
+    - rerun_tests
+    - rerun_panel_review_if_profile_allows
+    - record_profile_block_if_panel_skipped</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Final merge</span>
+            <pre class="code">finalize_contract:
+  default_mode: pr_or_selected_patch_export
+  remote_mode_required: true
+  merge_commit: false
+  squash_branch_history: false
+  acquire_finalizer_lock_before_apply: true
+  lock_scope: canonical_repo_root_plus_target_branch
+  refuse_if_lock_held_by_other_run: true
+  require_main_clean: true
+  require_no_user_file_conflict: true
+  dry_run_before_apply: true
+  remote_available_required:
+    - fetch_latest_remote_before_apply
+    - compare_against_council_verified_remote_head_sha
+    - abort_if_remote_head_changed_since_council
+    - pr_or_ci_policy_gate_when_required
+  remote_mode_none_output_status:
+    local_patch_applied_not_finalized_against_remote
+  final_checks:
+    - acquire_finalizer_lock
+    - remote_fetch_revalidate_when_remote_available
+    - conflict_check_against_verified_remote_head
+    - relevant_tests
+    - auto_trigger_final
+    - panel_review_final
+    - record_not_finalized_against_remote_when_remote_mode_none
+  prod_readiness_gate:
+    record_required
+    never_execute_prod_side_effect_without_user</pre>
+          </div>
+        </div>
+
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Rollback</span>
+            <pre class="code">rollback_contract:
+  manifest_required: true
+  main_workspace_reset_forbidden: true
+  isolated_worktree_reset_allowed: true
+  save:
+    - starting_head
+    - winner_branch
+    - applied_patch
+    - changed_files
+    - diff_hash
+    - checks_run
+  auto_rollback_if:
+    - final_patch_apply_failed
+    - final_checks_fail_after_apply
+  auto_rollback_allowed_if:
+    - no_user_dirty_changes_in_rollback_touched_files_after_apply
+    - rollback_patch_applies_cleanly
+  ask_user_if:
+    - rollback_touches_user_changes
+    - migration_already_applied
+    - external_side_effect_detected</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Sensitive detection</span>
+            <pre class="code">sensitive_detection:
+  path_normalization:
+    canonicalization_order:
+      - parse_file_uri_if_present
+      - reject_raw_encoded_separator_or_dot_tokens
+      - iterative_percent_decode_to_fixed_point_max_3
+      - reject_raw_encoded_separator_or_dot_tokens_after_each_decode_pass
+      - reject_residual_percent_encoded_dot_or_separator
+      - percent_decode_path_segments
+      - reject_encoded_separators_or_dot_segments_into_sensitive_paths
+      - normalize_unicode_nfkc
+      - normalize_separators_to_slash
+      - resolve_dot_segments
+      - resolve_symlink_target
+      - casefold_sensitive_segments
+    normalize_separators_to_slash: true
+    resolve_dot_segments: true
+    percent_decode_uri_paths: true
+    iterative_percent_decode_max_passes: 3
+    reject_residual_encoded_dot_slash_backslash: true
+    recheck_after_each_percent_decode_pass: true
+    recheck_after_file_uri_parse: true
+    reject_mixed_encoded_slash_backslash_on_windows: true
+    normalize_unicode_nfkc: true
+    match_sensitive_segments_case_insensitive: true
+    check_symlink_resolved_path: true
+  paths:
+    - .env
+    - .env.*
+    - *.env
+    - **/.env
+    - **/.env.*
+    - **/*.env
+    - migrations/**
+    - **/auth/**
+    - **/billing/**
+    - **/payment/**
+    - infra/**
+    - .github/workflows/**
+  keywords:
+    - drop table
+    - delete from
+    - production
+    - credential
+    - token
+    - permission
+  migration_destructive_if:
+    - drops_column_or_table
+    - narrows_nullable_to_not_null
+    - irreversible_data_transform
+  secret_redaction:
+    - url_userinfo_credentials
+    - sensitive_url_query_params_token_key_secret_code_password_sig
+    - basic_auth_urls
+    - postgres_redis_mysql_mongo_connection_urls</pre>
+          </div>
+        </div>
+
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">ID grammar</span>
+            <pre class="code">identifier_contract:
+  allowed_regex: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+  forbidden_values:
+    - "."
+    - ".."
+    - CON
+    - PRN
+    - AUX
+    - NUL
+    - COM1..COM9
+    - LPT1..LPT9
+  forbidden_values_case_insensitive: true
+  forbidden_windows_device_basename_before_extension: true
+  forbidden_windows_device_basename_regex: "^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\\..*)?$"
+  reject_trailing_dot_or_space: true
+  safe_join_required_for:
+    - run_id
+    - branch_id
+    - artifact_id
+    - patch_candidate_id</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Runtime layout</span>
+            <pre class="code">runtime_layout_contract:
+  metadata_root: .harness_tournament/
+  branch_worktree_root: .harness_worktrees/
+  main_auto_watch_ignore:
+    - .harness_tournament/**
+    - .harness_worktrees/**
+  tournament_diff_collector:
+    may_scan_branch_worktrees: true
+    scan_requires_explicit_run_id_and_branch_id: true
+    source_of_truth: git_diff_in_branch_worktree
+  reject_worktree_inside_metadata_root: true</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Test discovery</span>
+            <pre class="code">test_discovery_order:
+  - changed_file_nearest_test
+  - package_json_scripts
+  - pyproject_or_pytest_ini
+  - existing_ci_commands
+  - README_test_section
+  - language_default_smoke
+fallback:
+  no_tests_found:
+    run_static_checks: true
+    score_tests_max: 12
+    require_panel_review: true
+blocked_if:
+  test_needs_real_credentials: true</pre>
+          </div>
+          <div class="card">
+            <span class="tag">Loser wisdom cap</span>
+            <pre class="code">loser_wisdom_contract:
+  pool_scope: tournament_run_id
+  include:
+    - sibling_losers
+    - prior_generation_losers
+    - partial_timeout_with_valid_idea_card
+  max_ideas_per_generation: 8
+  max_ideas_in_winner_prompt: 12
+  max_bytes_in_winner_prompt: 6000
+  packing:
+    order: rank_then_dedupe_then_pack
+    include_whole_cards_only: true
+    encoding: utf8
+    max_bytes_per_idea_card: 1800
+    skip_oversized_card_and_continue: true
+    record_oversized_omitted_reason: true
+    never_split_multibyte_or_json_token: true
+    stop_before_next_card_exceeds_byte_cap: true
+    record_omitted_idea_ids: true
+  dedupe_by:
+    - file_path
+    - normalized_intent
+    - patch_hash
+  never_promote_global_until_final_pass: true</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="ship">
+      <div class="shell">
+        <div class="section-head">
+          <h2>Roadmap và smoke suite</h2>
+          <p>Đây là danh sách phải pass trước khi gọi tính năng này production-ready trong LazyAgent.</p>
+        </div>
+        <div class="grid cols-2">
+          <div class="card">
+            <span class="tag">Build order</span>
+            <ul class="rule-list">
+              <li><b>P0</b><span>Run contract + reducer gate + protected files + profile caps before any branch spawn.</span></li>
+              <li><b>P1</b><span>Solution discovery radar: BA gate, candidate cards, adoption score và POC gate dưới profile caps.</span></li>
+              <li><b>P2</b><span>Local artifact ledger + commit lineage DAG + worktree engine create/resume/remove/stale cleanup.</span></li>
+              <li><b>P3</b><span>Exploration engine: brief, portfolio generator, diversity gate, controlled random seed, novelty scoring.</span></li>
+              <li><b>P4</b><span>Branch runner: strategy prompts, timeout, heartbeat, diff collector, execution record.</span></li>
+              <li><b>P5</b><span>Review/evaluation harness: tests, auto_trigger, panel_review, metrics by layer, winner select.</span></li>
+              <li><b>P6</b><span>Frontier layer: quality-diversity archive, Pareto frontier, meta-controller, automatic curriculum.</span></li>
+              <li><b>P7</b><span>Loser message board + synthesis branch + knowledge claims + bounded context builder + lesson promotion gate.</span></li>
+              <li><b>P8</b><span>Multi-user git collaboration guard: remote drift, external actor commits, PR/CI gate và stale review invalidation.</span></li>
+              <li><b>P9</b><span>Council finalizer: extraction, rollback manifest, merge guard, cleanup, acceptance trace audit.</span></li>
+              <li><b>P10</b><span>Optional scale-out: Postgres/object store/Docker/Neo4j only if local workload proves it needs them.</span></li>
+            </ul>
+          </div>
+          <div class="card">
+            <span class="tag">Smoke tests</span>
+            <div class="score">
+              <div><strong>Worktree không sửa main</strong><div class="bar"><span style="width:100%"></span></div></div>
+              <span>hard</span>
+            </div>
+            <div class="score">
+              <div><strong>Watcher ignore tournament</strong><div class="bar"><span style="width:100%"></span></div></div>
+              <span>hard</span>
+            </div>
+            <div class="score">
+              <div><strong>Loser lesson quarantine</strong><div class="bar"><span style="width:100%"></span></div></div>
+              <span>hard</span>
+            </div>
+            <div class="score">
+              <div><strong>Rollback manifest</strong><div class="bar"><span style="width:100%"></span></div></div>
+              <span>hard</span>
+            </div>
+            <div class="score">
+              <div><strong>Reducer before fan-out</strong><div class="bar"><span style="width:100%"></span></div></div>
+              <span>hard</span>
+            </div>
+            <div class="score">
+              <div><strong>Trace audit retrieves full provenance</strong><div class="bar"><span style="width:100%"></span></div></div>
+              <span>hard</span>
+            </div>
+            <div class="score">
+              <div><strong>Diversity gate rejects duplicate branches</strong><div class="bar"><span style="width:100%"></span></div></div>
+              <span>hard</span>
+            </div>
+            <div class="score">
+              <div><strong>Synthesis branch uses top loser ideas</strong><div class="bar"><span style="width:100%"></span></div></div>
+              <span>hard</span>
+            </div>
+            <div class="score">
+              <div><strong>Pareto winner beats Code A/B baseline</strong><div class="bar"><span style="width:100%"></span></div></div>
+              <span>hard</span>
+            </div>
+            <div class="score">
+              <div><strong>Frontier archive retrieves elites by niche</strong><div class="bar"><span style="width:100%"></span></div></div>
+              <span>hard</span>
+            </div>
+          </div>
+        </div>
+        <div class="grid cols-2 stack-gap-sm">
+          <div class="card">
+            <span class="tag">Extra tests</span>
+            <ul class="rule-list">
+              <li><b>01</b><span>Profile off cho plan static checklist nhưng block start/continue/finalize; balanced không spawn quá 2 branch.</span></li>
+              <li><b>02</b><span>Two branches gọi panel_review không single-flight conflict.</span></li>
+              <li><b>03</b><span>Loser lesson không inject, winner lesson chỉ ghi sau finalize pass.</span></li>
+              <li><b>04</b><span>Dirty main hoặc merge conflict trả blocked_needs_user.</span></li>
+              <li><b>05</b><span>Crash giữa chừng resume được từ .harness_tournament.db.</span></li>
+              <li><b>06</b><span>Mọi output quan trọng có artifact_id, evaluator decision và execution record.</span></li>
+              <li><b>07</b><span>Context builder chỉ lấy 1-2 hop graph, không dump full graph hay transcript.</span></li>
+              <li><b>08</b><span>`git reset` trong main workspace bị block, chỉ allowed trong isolated worktree.</span></li>
+              <li><b>09</b><span>Exploration brief thiếu uncertainty/axis thì không spawn divergent branch.</span></li>
+              <li><b>10</b><span>Controlled random cùng seed phải reproduce cùng branch portfolio.</span></li>
+              <li><b>11</b><span>Novelty score cao nhưng security/test hard fail thì không được thắng, chỉ được ghi idea card.</span></li>
+              <li><b>12</b><span>Same run seed reproduce cùng portfolio, khác branch_index sinh seed khác.</span></li>
+              <li><b>13</b><span>Meta-controller chuyển explore/exploit/simplify/stop đúng theo frontier trend.</span></li>
+              <li><b>14</b><span>Breakthrough claim bị chặn nếu chưa có baseline, benchmark, repeatability và cost report.</span></li>
+              <li><b>15</b><span>Standard profile trả checklist text, không ghi candidate_solution_card/adoption_score/poc_result.</span></li>
+              <li><b>16</b><span>Balanced research run có baseline/current-stack candidate trước non-baseline candidate.</span></li>
+              <li><b>17</b><span>Balanced research dùng tối đa 2 branch slot, mỗi slot ghi cả branch_type và exploration_axis.</span></li>
+              <li><b>18</b><span>Mọi non-baseline candidate hard-fail thì dùng current-stack fallback hoặc blocked_no_valid_non_baseline_candidate.</span></li>
+              <li><b>19</b><span>Branch chỉ khác test strategy nhưng cùng solution/file/architecture bị reject là duplicate.</span></li>
+              <li><b>20</b><span>Windows reserved IDs như CON.txt, nul.json, COM1.log bị reject trước filesystem.</span></li>
+              <li><b>21</b><span>Remote target đổi sau council thì finalize trả stale_finalist_remote_moved, không apply patch.</span></li>
+              <li><b>22</b><span>User không dùng LazyAgent push code thì được import là external_actor, không yêu cầu `.harness_*` state.</span></li>
+              <li><b>23</b><span>Force-push/rewrite history trả remote_history_rewritten_blocked nếu base_sha không còn là ancestor.</span></li>
+              <li><b>24</b><span>Detached/non-tracking branch có target remote phải fetch trước latest-remote conflict check.</span></li>
+              <li><b>25</b><span>Repo không remote dùng remote_mode none và chỉ chạy local head + dirty file conflict check.</span></li>
+              <li><b>26</b><span>Hai tournament cùng finalize một workspace/branch thì chỉ một run lấy được finalizer lock.</span></li>
+              <li><b>27</b><span>Cross-user loser idea mặc định invisible, chỉ share qua sanitized repo/PR idea card.</span></li>
+              <li><b>28</b><span>Idea card chứa raw transcript, secret hoặc full diff dump bị reject trước khi ghi shared board.</span></li>
+              <li><b>29</b><span>Cross-user card chỉ inject khi same repo, relevant files/task, curator pass và chưa quá prompt cap.</span></li>
+              <li><b>30</b><span>Repo/global policy bật shared wisdom thì auto publish safe card, không hỏi từng run.</span></li>
+              <li><b>31</b><span>Card từ fork/canonical remote khác bị quarantine trừ khi explicit trust.</span></li>
+              <li><b>32</b><span>Oversized shared cards bị skip và ghi omitted IDs, không làm phình prompt.</span></li>
+              <li><b>33</b><span>Shared board quá lớn hoặc line quá dài bị streaming cap, không load full file vào memory.</span></li>
+              <li><b>34</b><span>PR-shared card từ commit reachable trong active PR head được phép, nhưng force-push mất commit thì reject.</span></li>
+              <li><b>35</b><span>Repo-shared card từ branch ngoài target bị reject nếu không có trusted ref allowlist và curator artifact.</span></li>
+              <li><b>36</b><span>Không có policy bật publish thì giữ local-only và không hỏi user giữa run.</span></li>
+              <li><b>37</b><span>Full setup có thể bật repo_shared_safe để các run sau tự publish/read sanitized cards.</span></li>
+              <li><b>38</b><span>Shared card thiếu source_commit bị reject; patch-hash-only chỉ local/quarantine.</span></li>
+              <li><b>39</b><span>Repo config không được override board path ra ngoài `.lazyagent/wisdom/loser-ideas.jsonl`.</span></li>
+              <li><b>40</b><span>Untrusted repo config bật publish bị downgrade local_only và ghi repo_publish_policy_untrusted.</span></li>
+              <li><b>41</b><span>Auto-publish không stage board vào selected patch của user; dùng dedicated wisdom branch/PR/artifact.</span></li>
+              <li><b>42</b><span>Global/full setup chỉ repo-shared publish khi có trusted repo artifact với code-owner/admin approval.</span></li>
+              <li><b>43</b><span>Board path là symlink/gitlink/submodule thì reject trước read/write.</span></li>
+              <li><b>44</b><span>Hai publisher đồng thời append bằng CAS, không overwrite card của nhau.</span></li>
+              <li><b>45</b><span>Loser branch commit không cần nằm trên main nếu card có base_sha target-reachable và patch/artifact hash hợp lệ.</span></li>
+              <li><b>46</b><span>Path race đổi directory thành symlink trong lúc publish phải abort hoặc vẫn ghi đúng path trong repo.</span></li>
+            </ul>
+          </div>
+          <div class="callout">
+            <strong>Chốt điểm: 10/10 để đưa vào design implement.</strong>
+            <p>Không phải vì nó tự làm bừa mọi tình huống, mà vì nó tự động tối đa có kiểm soát: policy cứng, quorum, veto, rollback, audit log, cleanup, budget và learning loop.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="shell">
+      LazyAgent Branch Tournament Council. Standalone plan page. Open this file directly in a browser.
+    </div>
+  </footer>
+  <script>
+    (() => {
+      const nav = document.querySelector(".nav");
+      const updateNavOffset = () => {
+        if (!nav) return;
+        const isStatic = window.getComputedStyle(nav).position === "static";
+        const offset = isStatic ? 0 : Math.ceil(nav.getBoundingClientRect().height);
+        document.documentElement.style.setProperty("--nav-offset", `${offset}px`);
+      };
+
+      updateNavOffset();
+      window.addEventListener("resize", updateNavOffset, { passive: true });
+      if ("ResizeObserver" in window && nav) {
+        new ResizeObserver(updateNavOffset).observe(nav);
+      }
+
+      const links = [...document.querySelectorAll(".nav-links a[href^='#']")];
+      const pairs = links
+        .map((link) => ({ link, section: document.querySelector(link.getAttribute("href")) }))
+        .filter((pair) => pair.section);
+      const sections = pairs.map((pair) => pair.section);
+
+      if (!("IntersectionObserver" in window) || sections.length === 0) return;
+
+      const clearCurrent = () => {
+        links.forEach((link) => link.removeAttribute("aria-current"));
+      };
+
+      const setCurrent = (id) => {
+        pairs.forEach(({ link }) => {
+          const active = link.getAttribute("href") === `#${id}`;
+          if (active) link.setAttribute("aria-current", "location");
+          else link.removeAttribute("aria-current");
+        });
+      };
+
+      const observer = new IntersectionObserver((entries) => {
+        const visible = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+        if (visible?.target?.id) setCurrent(visible.target.id);
+      }, { rootMargin: "-30% 0px -58% 0px", threshold: [0.08, 0.18, 0.32] });
+
+      sections.forEach((section) => observer.observe(section));
+
+      window.addEventListener("hashchange", () => {
+        const id = decodeURIComponent(window.location.hash.slice(1));
+        if (id && !document.getElementById(id)) clearCurrent();
+      });
+    })();
+  </script>
+</body>
+</html>
+
