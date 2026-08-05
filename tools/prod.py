@@ -8,6 +8,7 @@ import contextlib
 import os
 from typing import Any
 
+from .contracts import evidence_contract, scope_contract
 from .auto import (
     CODE_EXTS,
     _basename,
@@ -224,6 +225,7 @@ async def prod_readiness_gate(
         except Exception as e:
             coordination_gate = {"status": "degraded", "error": f"{type(e).__name__}: {e}"}
     text = "\n".join([task or "", context or "", diff or "", "\n".join(files)])
+    scope = scope_contract(task="\n".join([task or "", context or ""]), changed_files=files, phase="prod_readiness_gate")
     code_files = [f for f in files if _ext(f) in CODE_EXTS]
     ui_files = [f for f in files if _ext(f) in {".html", ".css", ".js", ".jsx", ".ts", ".tsx", ".vue"}]
     migration_files = _migration_files(files)
@@ -317,6 +319,14 @@ async def prod_readiness_gate(
             add("ci_pipeline_validator", ci_pipeline_validator(paths=files if has_ci else None))
     checks = await _run_gate_jobs(jobs)
     blockers, needs_user, soft_warnings = _hard_flags(checks)
+    evidence = evidence_contract(
+        results=[
+            {"tool": c.get("tool"), **(c.get("raw") if isinstance(c.get("raw"), dict) else c.get("summary", {}))}
+            for c in checks
+        ],
+        selected_tools=selected,
+        task=task,
+    )
     critical = [
         c for c in checks
         if _highest_severity(c.get("raw")) == "critical"
@@ -334,6 +344,10 @@ async def prod_readiness_gate(
         warnings.append("sensitive-only change: LLM content review skipped; rely on secret/env/config checks and inspect metadata manually")
     if coordination_gate.get("status") == "warning":
         warnings.append("coordination conflict_check returned warnings; inspect coordination field")
+    if scope.get("status") == "needs_scope":
+        warnings.append("scope_contract needs explicit authorization/scope; release/active validation must stay static/local")
+    if evidence.get("weak_count"):
+        warnings.append("evidence_contract found weak finding paths; inspect evidence_contract before deploy claims")
 
     if critical:
         verdict = "rollback_required"
@@ -371,6 +385,8 @@ async def prod_readiness_gate(
         "next_actions": _next_actions(verdict),
         "results": [c["summary"] for c in checks],
         "warnings": sorted(set(warnings)),
+        "scope_contract": scope,
+        "evidence_contract": evidence,
         "coordination": coordination_gate,
         "staged": bool(staged),
         "since_commit": since_commit or "",

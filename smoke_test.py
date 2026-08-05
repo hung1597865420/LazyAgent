@@ -700,7 +700,8 @@ expected = {"auto_trigger", "preflight_trigger", "tool_lifecycle", "prod_readine
             "conflict_check", "takeover_stale_claim", "coordination_policy", "coordination_events", "coordination_advisor",
             "auth_matrix_auditor", "harness_trace_viewer", "incremental_refactor_guard",
             "hallmark_bridge", "integration_router", "speckit_bridge", "office_bridge", "scope_creep_detector",
-            "workflow_router", "ba_discovery", "market_research_advisor", "bug_repro_guard", "ui_skill_router",
+            "workflow_router", "scope_contract", "evidence_contract", "anti_loop_guard", "response_quality_gate",
+            "ba_discovery", "market_research_advisor", "bug_repro_guard", "ui_skill_router",
             "goal_autopilot", "goal_supervisor", "goal_runner", "panel_review", "consult", "alt_implementation", "suggest_fix",
             "goal_runner_control", "run_ledger", "policy_profile", "agent_adapters", "context_auditor",
             "install_manifest", "adapter_parity_doctor", "mcp_inventory", "context_budget",
@@ -2049,13 +2050,36 @@ check("scope_creep_detector flag CI ngoài intent",
       and any(item.get("path") == ".github/workflows/ci.yml" for item in scope_json.get("likely_creep", [])),
       str(scope_json))
 
+import tools.auto as auto_mod
 with temporary_no_goal_state():
     auto_res = asyncio.run(mcp_server.call_tool("auto_trigger", {
         "changed_files": ["README.md"],
         "stage": "post_edit",
         "mode": "safe",
     }))
-check("auto_trigger docs-only safe skip", json.loads(auto_res[0].text).get("status") == "skipped")
+auto_docs_skip_json = json.loads(auto_res[0].text)
+check("auto_trigger docs-only safe skip", auto_docs_skip_json.get("status") == "skipped")
+check("auto_trigger early skip trả đủ contracts",
+      all(key in auto_docs_skip_json for key in ("scope_contract", "evidence_contract", "anti_loop_guard")),
+      str(auto_docs_skip_json))
+auto_invalid_mode_json = asyncio.run(auto_mod.auto_trigger(
+    changed_files=["tools/auto.py"],
+    task="security final review",
+    stage="final",
+    mode="weird",
+))
+auto_invalid_stage_json = asyncio.run(auto_mod.auto_trigger(
+    changed_files=["tools/auto.py"],
+    task="security final review",
+    stage="bogus",
+    mode="safe",
+))
+check("auto_trigger invalid args vẫn trả đủ contracts",
+      auto_invalid_mode_json.get("error") == "invalid_argument"
+      and auto_invalid_stage_json.get("error") == "invalid_argument"
+      and all(key in auto_invalid_mode_json for key in ("scope_contract", "evidence_contract", "anti_loop_guard"))
+      and all(key in auto_invalid_stage_json for key in ("scope_contract", "evidence_contract", "anti_loop_guard")),
+      str({"mode": auto_invalid_mode_json, "stage": auto_invalid_stage_json}))
 auto_docs_secret_res = asyncio.run(mcp_server.call_tool("auto_trigger", {
     "changed_files": ["README.md"],
     # pragma: test-secret - fake credential intentionally exercises redaction/routing.
@@ -2562,6 +2586,7 @@ finally:
     else:
         os.environ["CLAUDE_PROJECT_DIR"] = old_project_dir_ops
 import tools.ops as ops_mod
+import tools.contracts as contracts_mod
 old_mcp_doctor_timeout = os.environ.get("HARNESS_MCP_HARNESS_DOCTOR_TIMEOUT")
 old_support_harness_doctor = mcp_server.st.harness_doctor
 async def _slow_harness_doctor_smoke():
@@ -2618,6 +2643,34 @@ with workspace_scope(SMOKE_DIR.resolve()):
           run_ledger_none.get("status") == "completed"
           and isinstance(run_ledger_none.get("events"), list),
           str(run_ledger_none))
+    response_quality_smoke = asyncio.run(ops_mod.response_quality_gate(answer="Done. Verified with smoke test.", task="review bug"))
+    check("response_quality_gate support dispatch chạy được",
+          response_quality_smoke.get("status") == "completed"
+          and response_quality_smoke.get("verdict") == "pass",
+          str(response_quality_smoke))
+    import tools as tools_pkg
+    import support_tools as support_tools_pkg
+    tools_quality_smoke = asyncio.run(tools_pkg.response_quality_gate(answer="Done. Verified with smoke test.", task="review bug"))
+    support_quality_smoke = asyncio.run(support_tools_pkg.response_quality_gate(answer="Done. Verified with smoke test.", task="review bug"))
+    check("response_quality_gate lazy exports chạy được",
+          tools_quality_smoke.get("status") == "completed"
+          and support_quality_smoke.get("status") == "completed",
+          str({"tools": tools_quality_smoke, "support_tools": support_quality_smoke}))
+    invalid_quality_mode = contracts_mod.response_quality_gate(answer="ok", task="bug fix", mode=0)
+    none_quality_mode = contracts_mod.response_quality_gate(answer="ok", task="bug fix", mode=None)
+    check("response_quality_gate mode invalid trả structured error",
+          invalid_quality_mode.get("error") == "invalid_argument"
+          and none_quality_mode.get("status") == "completed",
+          str({"invalid": invalid_quality_mode, "none": none_quality_mode}))
+    mcp_none_quality_mode = json.loads(asyncio.run(mcp_server._execute_tool("response_quality_gate", {
+        "answer": "Done. Verified with smoke test.",
+        "task": "review bug",
+        "mode": None,
+    }))[0].text)
+    check("response_quality_gate MCP mode None dùng safe default",
+          mcp_none_quality_mode.get("status") == "completed"
+          and mcp_none_quality_mode.get("verdict") == "pass",
+          str(mcp_none_quality_mode))
     malformed_runner_lock = SMOKE_DIR / ".harness_goal_runner.lock"
     malformed_runner_lock.write_text(json.dumps({"pid": "not-a-number"}), encoding="utf-8")
     malformed_cancel = asyncio.run(ops_mod.goal_runner_control(action="cancel_stale"))

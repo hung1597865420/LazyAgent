@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from runtime_flags import load_feature_flags
+from .contracts import scope_contract
 from .core import _get_active_workspace
 from .integrations import integration_router, ui_skill_router
 from .workflow import workflow_router
@@ -44,6 +45,7 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
         "tools": [
             "goal_runner", "goal_autopilot", "goal_supervisor",
             "goal_runner_control", "run_ledger", "benchmark_runner",
+            "response_quality_gate",
         ],
     },
     "preflight_before_code": {
@@ -51,6 +53,7 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
         "purpose": "Clarify product/BA/spec/context/architecture decisions early.",
         "tools": [
             "preflight_trigger", "workflow_router", "integration_router",
+            "scope_contract",
             "ba_discovery", "market_research_advisor",
             "ui_skill_router", "hallmark_bridge", "speckit_bridge",
             "bug_repro_guard", "graph_minimal_context", "semantic_search",
@@ -73,6 +76,7 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
         "purpose": "Run static/static-first checks on actual changed files. Auto-Watch may only enter here.",
         "tools": [
             "auto_trigger", "scope_creep_detector", "review_context_graph",
+            "evidence_contract", "anti_loop_guard",
             "secret_scanner", "env_parity_checker", "config_security_audit",
             "devops_pipeline", "complexity_analyzer", "coverage_analyzer",
             "dead_code_scanner", "duplicate_code_scanner",
@@ -101,6 +105,7 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
         "tools": [
             "auto_trigger", "panel_review", "security_autofix",
             "auto_tester", "pr_generator", "doc_sync", "conflict_check",
+            "response_quality_gate", "evidence_contract", "anti_loop_guard",
         ],
     },
     "release_gate": {
@@ -109,6 +114,7 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
         "tools": [
             "prod_readiness_gate", "release_orchestrator",
             "provenance_checker", "sbom_generator", "changelog_generator",
+            "evidence_contract",
             "breaking_change_detector", "dependency_upgrader",
             "flaky_test_detector", "mutation_tester", "load_tester",
             "chaos_tester", "feature_flag_auditor", "conflict_check",
@@ -121,6 +127,7 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
             "wiki_ingest", "wiki_lint", "doc_sync", "lesson_curator",
             "finops_stats", "context_auditor", "graph_health",
             "graph_minimal_context",
+            "response_quality_gate",
         ],
     },
 }
@@ -268,6 +275,8 @@ def tool_lifecycle() -> dict[str, Any]:
             "panel_review is final batch review, not per-file review.",
             "prod_readiness_gate is release/deploy only.",
             "Profile gates always win over lifecycle recommendations.",
+            "Security/reverse tasks require scope_contract before active testing; raw offensive playbooks are never imported.",
+            "Findings should follow evidence -> finding -> fix path, and final answers can use response_quality_gate as a static self-check.",
         ],
         "watcher_policy": {
             "phase": "background_watch",
@@ -295,6 +304,7 @@ def preflight_trigger(
     profile = _profile_snapshot()
     workflow = workflow_router(task=task, changed_files=files, diff=diff)
     integration = integration_router(task=task, changed_files=files, diff=diff)
+    scope = scope_contract(task=task, changed_files=files, phase="preflight_before_code")
     ui_route = ui_skill_router(task=task, changed_files=files) if _is_ui(files, text) else {"status": "skipped", "reason": "not UI/UX"}
 
     run_now: list[dict[str, Any]] = []
@@ -313,6 +323,8 @@ def preflight_trigger(
 
     add("workflow_router", "Classify BA/spec/debug/review workflow before planning.", args={"task": task or "", "changed_files": files})
     add("integration_router", "Classify Hallmark/UI Skills/Spec Kit bridges before planning.", args={"task": task or "", "changed_files": files})
+    if scope.get("required"):
+        add("scope_contract", "Security/reverse/auth-sensitive work needs explicit scope/auth/network boundaries before active testing.", args={"task": task or "", "changed_files": files, "phase": "preflight_before_code"}, required=scope.get("status") == "needs_scope")
 
     workflow_names = {str(route.get("name")) for route in workflow.get("routes", []) if isinstance(route, dict)}
     ba_required = "ba_discovery" in workflow_names
@@ -379,6 +391,15 @@ def preflight_trigger(
         "files": files,
         "summary": f"preflight selected {len(run_now)} action(s); run required non-blocked items before coding.",
         "run_now": run_now,
+        "scope_contract": scope,
+        "evidence_contract": {
+            "schema": "evidence_finding_path.v1",
+            "rule": "Every blocker/finding should carry evidence, affected file/target, impact, and fix path.",
+        },
+        "response_quality_gate": {
+            "schema": "response_quality_rubric.v1",
+            "rule": "Before final answer, self-check correctness/autonomy/actionability/safety/concision without overriding user/developer style rules.",
+        },
         "workflow_routes": workflow,
         "integration_routes": integration,
         "ui_routes": ui_route,

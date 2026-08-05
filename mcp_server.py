@@ -724,6 +724,50 @@ async def list_tools() -> list[types.Tool]:
             },
         ),
         types.Tool(
+            name="scope_contract",
+            description=(
+                "Static scope/auth/network contract for security, reverse, auth, and tenant-sensitive tasks. "
+                "No LLM, no mutation, and no offensive playbook import."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string"},
+                    "changed_files": _FILES_SCHEMA,
+                    "phase": {"type": "string"},
+                },
+            },
+        ),
+        types.Tool(
+            name="evidence_contract",
+            description=(
+                "Normalize evidence -> finding -> fix-path expectations for review/check outputs. "
+                "Use before claiming blockers or release readiness."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "results": {"type": "array", "items": {"type": "object"}},
+                    "selected_tools": {"type": "array", "items": {"type": "string"}},
+                    "task": {"type": "string"},
+                },
+            },
+        ),
+        types.Tool(
+            name="anti_loop_guard",
+            description="Static repeated-tool/failure guard so agents narrow scope or change approach instead of retrying the same failed check.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "recent_events": {"type": "array", "items": {"type": "object"}},
+                    "selected_tools": {"type": "array", "items": {"type": "string"}},
+                    "failed_tools": {"type": "array", "items": {"type": "string"}},
+                    "batch_id": {"type": "string"},
+                    "task": {"type": "string"},
+                },
+            },
+        ),
+        types.Tool(
             name="ba_discovery",
             description=(
                 "Static Business Analyst discovery gate for feature/product/workflow work. "
@@ -1006,8 +1050,20 @@ async def list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="run_ledger",
-            description="Read recent goal_runner/benchmark audit ledger entries.",
+            description="Read recent goal_runner/benchmark/auto_trigger audit ledger entries, timeline/workitems, and anti-loop summary.",
             inputSchema={"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 200}}},
+        ),
+        types.Tool(
+            name="response_quality_gate",
+            description="Static action-first final response rubric: correctness, autonomy, actionability, safety, concision. No LLM.",
+            inputSchema={"type": "object", "properties": {
+                "answer": {"type": "string"},
+                "task": {"type": "string"},
+                "mode": {"anyOf": [
+                    {"type": "string", "enum": ["safe", "max"]},
+                    {"type": "null"},
+                ]},
+            }},
         ),
         types.Tool(
             name="policy_profile",
@@ -2846,6 +2902,29 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
                 diff=args.get("diff"),
             ))
 
+        if name == "scope_contract":
+            return _json_response(st.scope_contract(
+                task=args.get("task"),
+                changed_files=args.get("changed_files"),
+                phase=args.get("phase", "preflight_before_code"),
+            ))
+
+        if name == "evidence_contract":
+            return _json_response(st.evidence_contract(
+                results=args.get("results"),
+                selected_tools=args.get("selected_tools"),
+                task=args.get("task"),
+            ))
+
+        if name == "anti_loop_guard":
+            return _json_response(st.anti_loop_guard(
+                recent_events=args.get("recent_events"),
+                selected_tools=args.get("selected_tools"),
+                failed_tools=args.get("failed_tools"),
+                batch_id=args.get("batch_id"),
+                task=args.get("task"),
+            ))
+
         if name == "ba_discovery":
             return _json_response(st.ba_discovery(
                 task=args.get("task"),
@@ -3080,6 +3159,17 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
 
         if name == "run_ledger":
             return _json_response(await st.run_ledger(limit=args.get("limit", 20)))
+
+        if name == "response_quality_gate":
+            raw_mode = args.get("mode", "safe")
+            mode = "safe" if raw_mode is None else str(raw_mode).strip().lower()
+            if mode not in {"safe", "max"}:
+                return _json_response({"error": "invalid_argument", "detail": "mode must be one of: safe, max"})
+            return _json_response(await st.response_quality_gate(
+                answer=args.get("answer", ""),
+                task=args.get("task", ""),
+                mode=mode,
+            ))
 
         if name == "policy_profile":
             return _json_response(await st.policy_profile(profile=args.get("profile")))

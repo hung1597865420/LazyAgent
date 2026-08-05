@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from runtime_flags import bool_flag, choice_flag
+from .contracts import anti_loop_guard, evidence_contract, scope_contract
 from .core import _get_active_workspace, append_lesson, load_relevant_lessons_context
 from .integrations import integration_router
 from .workflow import workflow_router
@@ -831,14 +832,18 @@ async def _auto_trigger_inner(
     files = [f for f in raw_files if not _is_runtime_artifact(f)]
     ignored_runtime_files = [f for f in raw_files if _is_runtime_artifact(f)]
     coordination_gate: dict[str, Any] = {"status": "skipped"}
-    if raw_files and not files:
-        return {
-            "status": "skipped",
-            "reason": "runtime-artifact-only change",
-            "files": [],
-            "ignored_runtime_files": ignored_runtime_files,
-        }
     diff_hash = hashlib.sha256((diff or "").encode("utf-8", errors="replace")).hexdigest()[:16] if diff else ""
+    raw_stage = str(stage or "post_edit").strip().lower() or "post_edit"
+    batch_seed = json.dumps({"stage": raw_stage, "files": files, "diff_hash": diff_hash, "task": task or ""}, ensure_ascii=False, sort_keys=True)
+    batch_id = hashlib.sha256(batch_seed.encode("utf-8", errors="replace")).hexdigest()[:12]
+
+    def empty_contract_fields() -> dict[str, Any]:
+        return {
+            "scope_contract": scope_contract(task=task, changed_files=files, phase=f"auto_trigger:{raw_stage}"),
+            "evidence_contract": evidence_contract(results=[], selected_tools=[], task=task),
+            "anti_loop_guard": anti_loop_guard(recent_events=[], selected_tools=[], failed_tools=[], batch_id=batch_id, task=task),
+        }
+
     mode = str(mode if mode is not None else choice_flag(
         "HARNESS_AUTO_MODE",
         "safe",
@@ -846,10 +851,19 @@ async def _auto_trigger_inner(
         root=_auto_workspace(),
     )).strip().lower()
     if mode not in {"safe", "max"}:
-        return {"error": "invalid_argument", "detail": "mode must be one of: safe, max"}
-    stage = str(stage or "post_edit").strip().lower()
+        return {"error": "invalid_argument", "detail": "mode must be one of: safe, max", **empty_contract_fields()}
+    stage = raw_stage
     if stage not in {"post_edit", "final", "pre_complete"}:
-        return {"error": "invalid_argument", "detail": "stage must be one of: post_edit, final, pre_complete"}
+        return {"error": "invalid_argument", "detail": "stage must be one of: post_edit, final, pre_complete", **empty_contract_fields()}
+
+    if raw_files and not files:
+        return {
+            "status": "skipped",
+            "reason": "runtime-artifact-only change",
+            "files": [],
+            "ignored_runtime_files": ignored_runtime_files,
+            **empty_contract_fields(),
+        }
     if files:
         try:
             from .coordination import conflict_check
@@ -860,12 +874,11 @@ async def _auto_trigger_inner(
                     "reason": "cross-session conflict gate blocked auto_trigger",
                     "files": files,
                     "ignored_runtime_files": ignored_runtime_files,
+                    **empty_contract_fields(),
                     "coordination": coordination_gate,
                 }
         except Exception as e:
             coordination_gate = {"status": "degraded", "error": f"{type(e).__name__}: {e}"}
-    batch_seed = json.dumps({"stage": stage, "files": files, "diff_hash": diff_hash, "task": task or ""}, ensure_ascii=False, sort_keys=True)
-    batch_id = hashlib.sha256(batch_seed.encode("utf-8", errors="replace")).hexdigest()[:12]
     warnings: list[str] = []
     active_goal = get_active_goal()
     goal_relevant, goal_relevance_reason = _goal_matches_current_task(active_goal, task=task, files=files, diff=diff)
@@ -880,6 +893,9 @@ async def _auto_trigger_inner(
     task_context = "\n\n".join(x for x in [task_with_goal or "", f"Prior lessons:\n{prior_lessons}" if prior_lessons else ""] if x).strip()
     integration_routes = integration_router(task=task_with_goal or task, changed_files=files, diff=diff)
     workflow_routes = workflow_router(task=task_with_goal or task, changed_files=files, diff=diff)
+    scope = scope_contract(task=task_with_goal or task, changed_files=files, phase=f"auto_trigger:{stage}")
+    empty_evidence = evidence_contract(results=[], selected_tools=[], task=task)
+    empty_anti_loop = anti_loop_guard(recent_events=[], selected_tools=[], failed_tools=[], batch_id=batch_id, task=task)
     docs_security_hint = _has_any(text, {
         "secret", "password", "token", "api key", "credential", "authorization",
         "aws_secret_access_key", "database_url", "allow_origins", "cors",
@@ -896,6 +912,9 @@ async def _auto_trigger_inner(
             "prior_lessons": prior_lessons,
             "integration_routes": integration_routes,
             "workflow_routes": workflow_routes,
+            "scope_contract": scope,
+            "evidence_contract": empty_evidence,
+            "anti_loop_guard": empty_anti_loop,
             "orchestrator": orchestrator,
             "coordination": coordination_gate,
             "warnings": warnings,
@@ -932,6 +951,9 @@ async def _auto_trigger_inner(
             "prior_lessons": prior_lessons,
             "integration_routes": integration_routes,
             "workflow_routes": workflow_routes,
+            "scope_contract": scope,
+            "evidence_contract": empty_evidence,
+            "anti_loop_guard": empty_anti_loop,
             "orchestrator": orchestrator,
             "coordination": coordination_gate,
             "warnings": warnings,
@@ -1068,6 +1090,9 @@ async def _auto_trigger_inner(
             "prior_lessons": prior_lessons,
             "integration_routes": integration_routes,
             "workflow_routes": workflow_routes,
+            "scope_contract": scope,
+            "evidence_contract": empty_evidence,
+            "anti_loop_guard": empty_anti_loop,
             "orchestrator": orchestrator,
             "coordination": coordination_gate,
         }
@@ -1089,6 +1114,9 @@ async def _auto_trigger_inner(
             "prior_lessons": prior_lessons,
             "integration_routes": integration_routes,
             "workflow_routes": workflow_routes,
+            "scope_contract": scope,
+            "evidence_contract": empty_evidence,
+            "anti_loop_guard": empty_anti_loop,
             "orchestrator": orchestrator,
             "coordination": coordination_gate,
             "warnings": warnings,
@@ -1143,6 +1171,19 @@ async def _auto_trigger_inner(
         if r.get("ok") is False or str(r.get("verdict", "")).lower() == "fix_first"
     ]
     failed_tools = [str(r.get("tool", "")) for r in blockers if r.get("tool")]
+    try:
+        from .ops import _read_ledger
+        recent_events = _read_ledger(30)
+    except Exception:
+        recent_events = []
+    evidence = evidence_contract(results=results, selected_tools=selected, task=task)
+    anti_loop = anti_loop_guard(
+        recent_events=recent_events,
+        selected_tools=selected,
+        failed_tools=failed_tools,
+        batch_id=batch_id,
+        task=task,
+    )
     if skipped_tools:
         warnings.append(f"auto_trigger budget selected {len(selected)} of {len(job_specs)} matching checks; skipped_tools lists deferred checks")
     if pending:
@@ -1151,6 +1192,12 @@ async def _auto_trigger_inner(
         warnings.append("prior lessons were auto-injected into matching checks; inspect prior_lessons for trace")
     if coordination_gate.get("status") == "warning":
         warnings.append("coordination conflict_check returned warnings; inspect coordination field")
+    if scope.get("status") == "needs_scope":
+        warnings.append("scope_contract needs explicit authorization/scope; active security testing must stay static/local")
+    if evidence.get("weak_count"):
+        warnings.append("evidence_contract found weak finding paths; treat low-evidence findings as follow-up checks")
+    if anti_loop.get("loop_risk"):
+        warnings.append("anti_loop_guard detected repeated failures/check batch; narrow scope or change approach before retrying")
     lessons_recorded = _record_auto_trigger_lesson(
         batch_id=batch_id,
         diff_hash=diff_hash,
@@ -1199,6 +1246,9 @@ async def _auto_trigger_inner(
             "prior_lessons": prior_lessons,
             "integration_routes": integration_routes,
             "workflow_routes": workflow_routes,
+            "scope_contract": scope,
+            "evidence_contract": evidence,
+            "anti_loop_guard": anti_loop,
             "lessons_recorded": lessons_recorded,
             "causality_recorded": causality_recorded,
             "orchestrator": orchestrator,
@@ -1213,6 +1263,9 @@ async def _auto_trigger_inner(
     compact_prior_lessons = _compact_auto_payload(prior_lessons, max_string=1800) if prior_lessons else ""
     compact_integration_routes = _compact_auto_payload(integration_routes, max_string=500, max_list=6)
     compact_workflow_routes = _compact_auto_payload(workflow_routes, max_string=500, max_list=6)
+    compact_scope = _compact_auto_payload(scope, max_string=500, max_list=8)
+    compact_evidence = _compact_auto_payload(evidence, max_string=500, max_list=6)
+    compact_anti_loop = _compact_auto_payload(anti_loop, max_string=500, max_list=8)
     compact_orchestrator = _compact_auto_payload(orchestrator, max_string=700, max_list=8)
     status = "degraded" if skipped_tools or pending else "completed"
     guidance = "OK to continue; inspect warnings only if relevant."
@@ -1245,6 +1298,9 @@ async def _auto_trigger_inner(
         "prior_lessons": compact_prior_lessons,
         "integration_routes": compact_integration_routes,
         "workflow_routes": compact_workflow_routes,
+        "scope_contract": compact_scope,
+        "evidence_contract": compact_evidence,
+        "anti_loop_guard": compact_anti_loop,
         "lessons_recorded": lessons_recorded,
         "causality_recorded": causality_recorded,
         "orchestrator": compact_orchestrator,

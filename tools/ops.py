@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from contextlib import nullcontext
 
+from .contracts import RESPONSE_QUALITY_RUBRIC, anti_loop_guard, response_quality_gate as _response_quality_gate
 from .core import (
     LESSON_INDEX_FILE,
     _assemble_context,
@@ -342,7 +343,12 @@ def _redact_value(value: Any, _seen: set[int] | None = None) -> Any:
 
 
 def append_run_ledger(entry: dict[str, Any]) -> None:
-    payload = {"ts": time.time(), **_redact_value(entry)}
+    event_seed = json.dumps(_redact_value(entry), ensure_ascii=False, sort_keys=True, default=str)
+    payload = {
+        "ts": time.time(),
+        "event_id": hashlib.sha256(f"{time.time()}:{event_seed}".encode("utf-8", errors="replace")).hexdigest()[:16],
+        **_redact_value(entry),
+    }
     path = _root() / LEDGER_FILE
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -374,16 +380,68 @@ def _read_orchestrator(limit: int = 20) -> list[dict[str, Any]]:
     return _read_jsonl_tail_no_follow(_root() / ORCH_FILE, limit)
 
 
+def _ledger_timeline(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        tool = str(row.get("tool") or "unknown")
+        event = str(row.get("event") or row.get("status") or row.get("verdict") or "event")
+        files = row.get("files") if isinstance(row.get("files"), list) else []
+        out.append({
+            "ts": row.get("ts"),
+            "event_id": row.get("event_id") or "",
+            "tool": tool,
+            "event": event,
+            "batch_id": row.get("batch_id") or "",
+            "goal_id": row.get("goal_id") or "",
+            "files": files[:12],
+            "summary": row.get("summary") or row.get("task") or row.get("prompt") or "",
+            "blockers_count": row.get("blockers_count", 0),
+            "failed_tools": row.get("failed_tools") or [],
+        })
+    return out
+
+
+def _ledger_workitems(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    workitems: list[dict[str, Any]] = []
+    for row in rows:
+        blockers = _safe_int(row.get("blockers_count"), 0)
+        skipped = row.get("skipped_tools") if isinstance(row.get("skipped_tools"), list) else []
+        failed = row.get("failed_tools") if isinstance(row.get("failed_tools"), list) else []
+        if blockers or skipped or failed:
+            workitems.append({
+                "source_event_id": row.get("event_id") or "",
+                "batch_id": row.get("batch_id") or "",
+                "status": "open" if blockers or failed else "deferred",
+                "reason": "blockers_or_failed_tools" if blockers or failed else "deferred_skipped_tools",
+                "failed_tools": failed,
+                "skipped_tools": skipped[:12],
+                "next_action": "Fix blockers/change approach, then rerun a narrower check." if blockers or failed else "Run skipped tools only if they match current task risk.",
+            })
+    return workitems[:30]
+
+
 async def run_ledger(limit: int = 20) -> dict[str, Any]:
     """Return recent goal/benchmark runner ledger entries."""
     rows = _read_ledger(limit)
     lessons = read_lessons(limit)
+    timeline = _ledger_timeline(rows)
+    workitems = _ledger_workitems(rows)
+    anti_loop = anti_loop_guard(
+        recent_events=rows,
+        selected_tools=[],
+        failed_tools=[tool for row in rows[-5:] for tool in (row.get("failed_tools") or []) if isinstance(row, dict)],
+        batch_id=str(rows[-1].get("batch_id") or "") if rows else "",
+    )
     return {
         "status": "completed",
         "entries": rows,
         "entries_count": len(rows),
         "events": rows,
         "events_count": len(rows),
+        "timeline": timeline,
+        "workitems": workitems,
+        "workitems_count": len(workitems),
+        "anti_loop_guard": anti_loop,
         "file": _display_path(str(_root() / LEDGER_FILE)),
         "lessons": lessons,
         "lessons_count": len(lessons),
@@ -393,6 +451,60 @@ async def run_ledger(limit: int = 20) -> dict[str, Any]:
         "orchestrator": _read_orchestrator(limit),
         "orchestrator_file": _display_path(str(_root() / ORCH_FILE)),
     }
+
+
+def _tool_index() -> list[dict[str, Any]]:
+    try:
+        from tools import _EXPORTS as exports
+    except Exception:
+        exports = {}
+    rows: list[dict[str, Any]] = []
+    for name, target in sorted(exports.items()):
+        if not isinstance(target, tuple) or len(target) != 2:
+            continue
+        module, function = target
+        rows.append({
+            "name": name,
+            "module": module,
+            "function": function,
+            "phase": _tool_phase_for_name(name),
+            "verify": f"python -c \"from tools import {name}; print('ok')\"",
+            "llm_risk": name in {
+                "ask_codebase", "consult", "alt_implementation", "panel_review", "quick_task",
+                "suggest_fix", "swarm_debug", "goal_runner",
+            },
+        })
+    native = {
+        "finops_stats": ("mcp_server", "finops_stats", "memory_docs_ops", False),
+        "list_agents": ("mcp_server", "list_agents", "session_start", False),
+        "run_single_agent": ("mcp_server", "run_single_agent", "during_implementation", True),
+    }
+    existing = {row["name"] for row in rows}
+    for name, (module, function, phase, llm_risk) in native.items():
+        if name not in existing:
+            rows.append({
+                "name": name,
+                "module": module,
+                "function": function,
+                "phase": phase,
+                "verify": f"python -c \"import mcp_server; print('{name}')\"",
+                "llm_risk": llm_risk,
+            })
+    rows.sort(key=lambda row: str(row.get("name")))
+    return rows
+
+
+def _tool_phase_for_name(name: str) -> str:
+    try:
+        from .lifecycle import TOOL_PHASE
+        return str(TOOL_PHASE.get(name) or "unmapped")
+    except Exception:
+        return "unknown"
+
+
+async def response_quality_gate(answer: str = "", task: str = "", mode: str = "safe") -> dict[str, Any]:
+    """Static action-first response quality check; does not call 9Router."""
+    return _response_quality_gate(answer=answer, task=task, mode=mode)
 
 
 async def policy_profile(profile: str | None = None) -> dict[str, Any]:
@@ -576,6 +688,8 @@ async def benchmark_runner(tasks: list[str] | None = None, mode: str = "safe", d
         "duration_ms": int((time.time() - started) * 1000),
         "effective_mode": mode,
         "dry_run": dry_run,
+        "rubric": RESPONSE_QUALITY_RUBRIC,
+        "release_gate": "no correctness/safety regression, no open blockers, and weighted score should beat baseline before adopting a new workflow",
     }
     append_run_ledger({"tool": "benchmark_runner", "summary": summary, "results": results})
     return {"status": "completed", "summary": summary, "results": results}
@@ -631,6 +745,11 @@ async def install_manifest(action: str = "summary", profile: str = "standard", t
                 for key, value in sorted(targets.items())
             },
             "modules": modules,
+            "tool_index_summary": {
+                "tool_count": len(_tool_index()),
+                "schema": "tool_index.v1",
+                "source": "tools._EXPORTS + lifecycle.TOOL_PHASE",
+            },
         }
 
     selected_modules = set(profiles.get(profile, {}).get("modules", []))
@@ -668,6 +787,11 @@ async def install_manifest(action: str = "summary", profile: str = "standard", t
         "valid": not missing_required_files if action == "check" else True,
         "missing_required_files": missing_required_files,
         "operations": operations,
+        "tool_index_summary": {
+            "tool_count": len(_tool_index()),
+            "known_phases": sorted({row.get("phase") for row in _tool_index()}),
+            "llm_risk_tools": [row["name"] for row in _tool_index() if row.get("llm_risk")][:20],
+        },
         "note": "Dry-run only; this tool never writes agent configs or changes harness.features.json.",
     }
 
@@ -1334,6 +1458,8 @@ def mcp_process_janitor(
             if normalized_kill_scope == "current_install":
                 if item.get("current_repo") and "foreign_workspace_heartbeat_stale_over_harness_cap" in reasons:
                     return True
+                if item.get("current_repo") and "no_heartbeat_over_unknown_process_cap" in reasons:
+                    return True
             if item.get("scratch") and "legacy_antigravity_scratch_process" in reasons:
                 return True
             if item.get("heartbeat_same_workspace") and reasons & {
@@ -1462,6 +1588,7 @@ def _antigravity_runtime_record() -> dict[str, Any]:
 async def mcp_inventory(fragmented_only: bool = False) -> dict[str, Any]:
     """Inventory MCP server config across Claude, Codex, Gemini, Antigravity, and workspace config."""
     servers = _all_mcp_servers()
+    tool_index = _tool_index()
     grouped: dict[str, list[dict[str, Any]]] = {}
     for server in servers:
         grouped.setdefault(str(server.get("name", "")), []).append(server)
@@ -1492,6 +1619,13 @@ async def mcp_inventory(fragmented_only: bool = False) -> dict[str, Any]:
         },
         "fragmentation": fragmentation,
         "servers": _redact_value(visible_servers),
+        "tool_index": {
+            "schema": "tool_index.v1",
+            "tool_count": len(tool_index),
+            "phases": sorted({str(row.get("phase")) for row in tool_index}),
+            "llm_risk_tools": [row["name"] for row in tool_index if row.get("llm_risk")][:30],
+            "sample": tool_index[:20],
+        },
         "runtime_mcp_processes": _redact_value(_runtime_mcp_processes()),
         "note": "Secret values are never returned; only env key names are listed.",
     }
