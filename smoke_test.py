@@ -14,6 +14,7 @@ from pathlib import Path
 import atexit
 import contextlib
 import concurrent.futures
+import inspect
 
 # Ngăn chặn đệ quy vô hạn khi các công cụ gọi lại smoke_test.py
 if os.environ.get("SMOKE_TEST_SUBRUN") == "1":
@@ -294,7 +295,7 @@ _orig_spares = os.environ.get("SPARE_MODELS")
 _orig_known = os.environ.get("HARNESS_KNOWN_DEPLOYMENTS")
 try:
     os.environ["MODEL_WORKER"] = " "
-    check("ModelConfig fallback khi MODEL_* rỗng", get_model_config().worker == "cx/gpt-5.4-mini")
+    check("ModelConfig fallback khi MODEL_* rỗng", get_model_config().worker == "ag/gemini-3.5-flash-extra-low")
     os.environ["MODEL_WORKER"] = "custom-spare"
     os.environ["SPARE_MODELS"] = "custom-spare,no-such-model"
     os.environ["HARNESS_KNOWN_DEPLOYMENTS"] = ""
@@ -304,7 +305,13 @@ try:
     check("SPARE_MODELS cấu hình sai vẫn có fallback",
           bool(_bad_spare_fallback) and "no-such-model" not in _bad_spare_fallback,
           str(_bad_spare_fallback))
-    missing_model_validation = validate_model_aliases(["cx/gpt-5.4-mini", "cx/gpt-5.5"])
+    missing_model_validation = validate_model_aliases([
+        "ag/gemini-3.5-flash-low",
+        "ag/gemini-3.5-flash-extra-low",
+        "ag/gemini-3-flash-agent",
+        "cx/gpt-5.4-mini",
+        "cx/gpt-5.5",
+    ])
     model_error_message = agents._model_unavailable_message(
         "cx/gpt-5.5-review",
         ["cx/gpt-5.5-review", "cx/gpt-5.6-sol"],
@@ -2972,6 +2979,83 @@ check("mcp_process_janitor dọn stale workspace khác khi tổng harness proces
       len(foreign_stale_candidates) == 3
       and all("foreign_workspace_heartbeat_stale_over_harness_cap" in item.get("janitor_reasons", []) for item in foreign_stale_candidates),
       f"candidates={foreign_stale_candidates}, observed={foreign_stale_observed}")
+old_mcp_startup_heartbeat = mcp_server.st.mcp_process_heartbeat
+old_mcp_startup_janitor = mcp_server.st.mcp_process_janitor
+old_mcp_startup_enabled = mcp_server._mcp_janitor_enabled
+old_mcp_startup_auto_kill = os.environ.get("HARNESS_MCP_JANITOR_AUTO_KILL")
+startup_janitor_calls = []
+try:
+    mcp_server.st.mcp_process_heartbeat = lambda root=None: startup_janitor_calls.append(("heartbeat", str(root))) or {"status": "completed"}
+    mcp_server.st.mcp_process_janitor = lambda **kwargs: startup_janitor_calls.append(("janitor", kwargs)) or {"status": "completed", "candidate_count": 0, "killed": []}
+    mcp_server._mcp_janitor_enabled = lambda root: True
+    os.environ["HARNESS_MCP_JANITOR_AUTO_KILL"] = "1"
+    with workspace_scope(SMOKE_DIR.resolve()):
+        mcp_server._run_mcp_startup_janitor_sync(str(SMOKE_DIR.resolve()), "smoke-startup")
+finally:
+    mcp_server.st.mcp_process_heartbeat = old_mcp_startup_heartbeat
+    mcp_server.st.mcp_process_janitor = old_mcp_startup_janitor
+    mcp_server._mcp_janitor_enabled = old_mcp_startup_enabled
+    if old_mcp_startup_auto_kill is None:
+        os.environ.pop("HARNESS_MCP_JANITOR_AUTO_KILL", None)
+    else:
+        os.environ["HARNESS_MCP_JANITOR_AUTO_KILL"] = old_mcp_startup_auto_kill
+check("mcp_server startup janitor chạy trước stdio và dùng current_install scope",
+      startup_janitor_calls
+      and startup_janitor_calls[0][0] == "heartbeat"
+      and startup_janitor_calls[1][0] == "janitor"
+      and startup_janitor_calls[1][1].get("dry_run") is False
+      and startup_janitor_calls[1][1].get("kill_scope") == "current_install",
+      str(startup_janitor_calls))
+
+async def _mcp_heartbeat_loop_singleton_smoke():
+    old_loop_started = mcp_server._MCP_HEARTBEAT_LOOP_STARTED
+    old_create_task = asyncio.create_task
+    created = []
+    callbacks = []
+
+    class _DoneTask:
+        def add_done_callback(self, callback, *_args, **_kwargs):
+            callbacks.append((callback, self))
+
+    def _fake_create_task(coro, *args, **kwargs):
+        task = _DoneTask()
+        created.append((coro, kwargs.get("name"), task))
+        coro.close()
+        return task
+
+    try:
+        mcp_server._MCP_HEARTBEAT_LOOP_STARTED = False
+        asyncio.create_task = _fake_create_task
+        mcp_server._start_mcp_process_heartbeat_loop()
+        mcp_server._start_mcp_process_heartbeat_loop()
+        before_done = (len(created), [name for _coro, name, _task in created], mcp_server._MCP_HEARTBEAT_LOOP_STARTED)
+        for callback, task in list(callbacks):
+            callback(task)
+        after_done_started = mcp_server._MCP_HEARTBEAT_LOOP_STARTED
+        mcp_server._start_mcp_process_heartbeat_loop()
+        return before_done, after_done_started, len(created), [name for _coro, name, _task in created]
+    finally:
+        asyncio.create_task = old_create_task
+        mcp_server._MCP_HEARTBEAT_LOOP_STARTED = old_loop_started
+        for _coro, _name, task in created:
+            mcp_server._background_tasks.discard(task)
+
+heartbeat_before_done, heartbeat_after_done_started, heartbeat_loop_count, heartbeat_loop_names = asyncio.run(_mcp_heartbeat_loop_singleton_smoke())
+check("mcp_server process heartbeat loop singleton và tự recover nếu task chết",
+      heartbeat_before_done == (1, ["mcp-process-heartbeat-loop"], True)
+      and heartbeat_after_done_started is False
+      and heartbeat_loop_count == 2
+      and heartbeat_loop_names == ["mcp-process-heartbeat-loop", "mcp-process-heartbeat-loop"],
+      f"before={heartbeat_before_done}, after_done={heartbeat_after_done_started}, count={heartbeat_loop_count}, names={heartbeat_loop_names}")
+mcp_heartbeat_loop_src = inspect.getsource(mcp_server._start_mcp_process_heartbeat_loop)
+check("mcp_server heartbeat loop không block event loop bằng file IO sync",
+      "await asyncio.to_thread(st.mcp_process_heartbeat" in mcp_heartbeat_loop_src,
+      mcp_heartbeat_loop_src)
+mcp_main_src = inspect.getsource(mcp_server.main)
+check("mcp_server main không await startup janitor trước stdio",
+      "asyncio.to_thread(_run_mcp_startup_janitor_sync, root, \"after_stdio\")" in mcp_main_src
+      and "await asyncio.to_thread(_run_mcp_startup_janitor_sync" not in mcp_main_src,
+      mcp_main_src)
 balanced_policy_smoke = asyncio.run(mcp_server.call_tool("policy_profile", {"profile": "balanced"}))
 balanced_policy_json = json.loads(balanced_policy_smoke[0].text)
 heavy_policy_smoke = asyncio.run(mcp_server.call_tool("policy_profile", {"profile": "heavy"}))

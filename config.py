@@ -47,28 +47,31 @@ def get_model_config() -> ModelConfig:
 
     codex_light = "cx/gpt-5.4-mini"
     codex_code = "cx/gpt-5.5"
-    codex_alt = "cx/gpt-5.5-review"
     codex_review = "cx/gpt-5.5-review"
+    ag_light = "ag/gemini-3.5-flash-extra-low"
+    ag_manager = "ag/gemini-3.5-flash-low"
+    ag_code_alt = "ag/gemini-3-flash-agent"
+    ag_integrity = "ag/claude-opus-4-6-thinking(max)"
 
     return ModelConfig(
-        manager     = model_env("MODEL_MANAGER",     codex_light),
+        manager     = model_env("MODEL_MANAGER",     ag_manager),
         synthesizer = model_env("MODEL_SYNTHESIZER", codex_light),
         analyzer    = model_env("MODEL_ANALYZER",    codex_review),
         code_a      = model_env("MODEL_CODE_A",      codex_code),
-        code_b      = model_env("MODEL_CODE_B",      codex_alt),
+        code_b      = model_env("MODEL_CODE_B",      ag_code_alt),
         reviewer    = model_env("MODEL_REVIEWER",    codex_review),
         tester      = model_env("MODEL_TESTER",      codex_code),
         security    = model_env("MODEL_SECURITY",    codex_review),
-        integrity   = model_env("MODEL_INTEGRITY",   codex_review),
+        integrity   = model_env("MODEL_INTEGRITY",   ag_integrity),
         scanner     = model_env("MODEL_SCANNER",     codex_light),
         debugger    = model_env("MODEL_DEBUGGER",    codex_code),
-        worker      = model_env("MODEL_WORKER",      codex_light),
+        worker      = model_env("MODEL_WORKER",      ag_light),
     )
 
 
 # ── Spare deployments — fallback khi rate-limit dai dẳng ─────────────────────
-DEFAULT_SPARE_MODELS = "cx/gpt-5.4-mini,cx/gpt-5.5,cx/gpt-5.5-review,cx/gpt-5.6-sol,cx/gpt-5.6-sol-review"
-DEFAULT_EXTRA_DEPLOYMENTS = "cx/gpt-5.6-sol,cx/gpt-5.6-sol-review,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review,cx/gpt-5.6-luna,cx/gpt-5.6-luna-review,cx/gpt-5.5,cx/gpt-5.5-review,cx/gpt-5.4,cx/gpt-5.4-review,cx/gpt-5.4-mini"
+DEFAULT_SPARE_MODELS = "ag/gemini-3.5-flash-extra-low,ag/gemini-3.5-flash-low,cx/gpt-5.4-mini,cx/gpt-5.5,cx/gpt-5.5-review,cx/gpt-5.6-sol,cx/gpt-5.6-sol-review"
+DEFAULT_EXTRA_DEPLOYMENTS = "ag/gemini-3-flash-agent,ag/gemini-3.5-flash-low,ag/gemini-3.5-flash-extra-low,ag/claude-opus-4-6-thinking(max),cx/gpt-5.6-sol,cx/gpt-5.6-sol-review,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review,cx/gpt-5.6-luna,cx/gpt-5.6-luna-review,cx/gpt-5.5,cx/gpt-5.5-review,cx/gpt-5.4,cx/gpt-5.4-review,cx/gpt-5.4-mini"
 
 
 def _csv_values(raw: str) -> list[str]:

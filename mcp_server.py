@@ -61,6 +61,7 @@ _HEARTBEAT_INFLIGHT = False
 _MCP_JANITOR_THREAD_LOCK = threading.Lock()
 _MCP_JANITOR_INFLIGHT = False
 _MCP_JANITOR_LAST_RUN = 0.0
+_MCP_HEARTBEAT_LOOP_STARTED = False
 _TOOL_SEMS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
 _HOT_RELOAD_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
 
@@ -2363,6 +2364,77 @@ def _mcp_janitor_interval_seconds() -> float:
     return max(10.0, min(raw, 3600.0))
 
 
+def _mcp_heartbeat_interval_seconds() -> float:
+    try:
+        raw = float(os.getenv("HARNESS_MCP_HEARTBEAT_INTERVAL_SECONDS", "30"))
+    except (TypeError, ValueError):
+        raw = 30.0
+    return max(5.0, min(raw, 600.0))
+
+
+def _run_mcp_startup_janitor_sync(root: str, reason: str = "startup") -> None:
+    try:
+        st.mcp_process_heartbeat(root=root)
+    except Exception as exc:
+        _log.debug("MCP startup heartbeat skipped: %s", exc)
+    if not _mcp_janitor_enabled(root):
+        return
+    try:
+        allow_global_kill = bool_flag("HARNESS_ALLOW_MCP_JANITOR_KILL", False, root=root)
+        allow_local_auto_kill = bool_flag("HARNESS_MCP_JANITOR_AUTO_KILL", True, root=root)
+        dry_run = not (allow_global_kill or allow_local_auto_kill)
+        kill_scope = "all" if allow_global_kill else "current_install"
+        result = st.mcp_process_janitor(
+            dry_run=dry_run,
+            root=root,
+            kill_scope=kill_scope,
+        )
+        killed = result.get("killed", []) if isinstance(result, dict) else []
+        killed_ok = [item for item in killed if isinstance(item, dict) and item.get("ok")]
+        candidates = result.get("candidate_count", 0) if isinstance(result, dict) else 0
+        if killed_ok:
+            _log.warning(
+                "MCP startup janitor killed %s stale process(es) for %s scope=%s: %s",
+                len(killed_ok), root, kill_scope, killed_ok,
+            )
+        elif candidates:
+            suffix = "; destructive cleanup disabled" if dry_run else ""
+            _log.info("MCP startup janitor found %s candidate(s) for %s during %s%s", candidates, root, reason, suffix)
+    except Exception as exc:
+        _log.debug("MCP startup janitor skipped during %s: %s", reason, exc)
+
+
+def _start_mcp_process_heartbeat_loop() -> None:
+    global _MCP_HEARTBEAT_LOOP_STARTED
+    with _MCP_JANITOR_THREAD_LOCK:
+        if _MCP_HEARTBEAT_LOOP_STARTED:
+            return
+        _MCP_HEARTBEAT_LOOP_STARTED = True
+
+    async def _loop() -> None:
+        while True:
+            try:
+                await asyncio.to_thread(st.mcp_process_heartbeat, root=_active_workspace())
+            except Exception as exc:
+                _log.debug("MCP heartbeat loop skipped: %s", exc)
+            await asyncio.sleep(_mcp_heartbeat_interval_seconds())
+
+    def _heartbeat_done(done_task: asyncio.Task) -> None:
+        global _MCP_HEARTBEAT_LOOP_STARTED
+        _background_tasks.discard(done_task)
+        with _MCP_JANITOR_THREAD_LOCK:
+            _MCP_HEARTBEAT_LOOP_STARTED = False
+
+    try:
+        task = asyncio.create_task(_loop(), name="mcp-process-heartbeat-loop")
+        _background_tasks.add(task)
+        task.add_done_callback(_heartbeat_done)
+    except Exception:
+        with _MCP_JANITOR_THREAD_LOCK:
+            _MCP_HEARTBEAT_LOOP_STARTED = False
+        raise
+
+
 def _kick_mcp_process_janitor(reason: str, tool_context: contextvars.Context | None = None) -> None:
     global _MCP_JANITOR_INFLIGHT, _MCP_JANITOR_LAST_RUN
     root = _active_workspace()
@@ -3769,6 +3841,17 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
 
 
 async def main():
+    root = _active_workspace()
+    _start_mcp_process_heartbeat_loop()
+    try:
+        task = asyncio.create_task(
+            asyncio.to_thread(_run_mcp_startup_janitor_sync, root, "after_stdio"),
+            name="mcp-startup-janitor",
+        )
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
+    except Exception as exc:
+        _log.debug("MCP startup janitor scheduling skipped: %s", exc)
     async with stdio_server() as (read_stream, write_stream):
         await app.run(read_stream, write_stream, app.create_initialization_options())
 

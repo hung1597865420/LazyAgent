@@ -12,7 +12,7 @@ import json
 import unicodedata
 from pathlib import Path
 from typing import Any, Optional
-from config import get_llm_client
+from config import get_llm_client, get_model_config
 from agents import Agent, AgentRole, AgentResult
 from .core import (
     read_workspace_files,
@@ -102,7 +102,7 @@ def _ask_codebase_model_chain() -> list[str]:
     raw = (
         os.getenv("HARNESS_ASK_CODEBASE_MODEL_CHAIN")
         or os.getenv("HARNESS_ASK_CODEBASE_MODEL")
-        or "cx/gpt-5.4-mini,cx/gpt-5.5,cx/gpt-5.5-review"
+        or f"{get_model_config().manager},cx/gpt-5.4-mini,cx/gpt-5.5,cx/gpt-5.5-review"
     )
     models: list[str] = []
     seen: set[str] = set()
@@ -112,7 +112,7 @@ def _ask_codebase_model_chain() -> list[str]:
         if model and key not in seen:
             seen.add(key)
             models.append(model)
-    return models or ["cx/gpt-5.4-mini"]
+    return models or [get_model_config().manager]
 
 
 _ASK_CODEBASE_MAX_FILES = 15
