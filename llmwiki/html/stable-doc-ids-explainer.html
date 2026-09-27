@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Giải thích Stable Document IDs, context manifest, search fallback và lesson resolver.">
+  <title>Stable Document IDs | Cách hoạt động</title>
+  <style>
+    :root {
+      --paper: #f4f6f2;
+      --surface: #ffffff;
+      --ink: #17211c;
+      --muted: #5d6962;
+      --line: #d7ddd8;
+      --accent: #1d6b4f;
+      --accent-soft: #dcefe5;
+      --amber: #9c5d08;
+      --amber-soft: #f6ead3;
+      --radius: 16px;
+      color-scheme: light;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 84% 3%, #d6ebe0 0, transparent 24rem),
+        linear-gradient(130deg, #f7f8f5, var(--paper));
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      line-height: 1.55;
+    }
+
+    code, .mono {
+      font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    }
+
+    .shell { width: min(1120px, calc(100% - 32px)); margin: 0 auto; }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      padding: 22px 0;
+      font-size: .9rem;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 760; }
+    .brand-mark { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 5px var(--accent-soft); }
+    .topbar a { color: var(--muted); text-decoration: none; }
+    .topbar a:hover { color: var(--ink); }
+
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(340px, .95fr);
+      gap: clamp(28px, 6vw, 78px);
+      align-items: center;
+      min-height: 520px;
+      padding: 40px 0 78px;
+    }
+    .kicker { margin: 0 0 16px; color: var(--accent); font-size: .78rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
+    h1, h2, h3, p { margin-top: 0; }
+    h1 { max-width: 9ch; margin-bottom: 20px; font-size: clamp(2.8rem, 6.4vw, 5.8rem); letter-spacing: -.075em; line-height: .96; }
+    .lead { max-width: 51ch; margin-bottom: 28px; color: var(--muted); font-size: clamp(1rem, 1.6vw, 1.18rem); }
+    .cta { display: inline-flex; align-items: center; gap: 8px; padding: 12px 17px; border: 1px solid var(--accent); border-radius: 999px; color: #fff; background: var(--accent); font-weight: 740; text-decoration: none; transition: transform .2s ease, background .2s ease; }
+    .cta:hover { background: #14533c; transform: translateY(-2px); }
+    .cta:active { transform: translateY(0); }
+    .cta:focus-visible, button:focus-visible { outline: 3px solid #82b8a1; outline-offset: 3px; }
+
+    .id-card {
+      position: relative;
+      overflow: hidden;
+      padding: clamp(24px, 4vw, 38px);
+      border: 1px solid #bdd8c9;
+      border-radius: var(--radius);
+      background: var(--surface);
+      box-shadow: 0 24px 60px rgb(28 58 41 / 10%);
+    }
+    .id-card::before { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 28px, rgb(29 107 79 / 4%) 28px 29px); pointer-events: none; }
+    .id-card > * { position: relative; }
+    .id-label { margin-bottom: 22px; color: var(--muted); font-size: .8rem; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; }
+    .uri { display: block; overflow-wrap: anywhere; padding: 18px; border-radius: 10px; color: #083b29; background: var(--accent-soft); font-size: clamp(1rem, 2vw, 1.32rem); font-weight: 700; }
+    .path-row { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: center; margin-top: 24px; color: var(--muted); font-size: .86rem; }
+    .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfa; }
+    .arrow { color: var(--accent); font-size: 1.2rem; }
+    .stable { margin: 18px 0 0; color: var(--accent); font-weight: 680; }
+
+    main { padding-bottom: 84px; }
+    section { padding: 74px 0; }
+    .section-title { max-width: 680px; margin-bottom: 34px; }
+    h2 { margin-bottom: 12px; font-size: clamp(2rem, 4vw, 3.5rem); letter-spacing: -.055em; line-height: 1; }
+    .section-title p { margin-bottom: 0; color: var(--muted); }
+
+    .plain-grid { display: grid; grid-template-columns: 1fr 1.2fr; gap: 34px; align-items: start; }
+    .plain-grid h3 { margin-bottom: 10px; font-size: 1.28rem; }
+    .plain-grid p { color: var(--muted); }
+    .definition { padding: 24px; border-left: 4px solid var(--accent); background: var(--surface); box-shadow: 0 12px 32px rgb(28 58 41 / 6%); }
+    .definition strong { color: var(--accent); }
+
+    .flow {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 0;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .flow-step { position: relative; min-height: 232px; padding: 28px 24px; border-right: 1px solid var(--line); }
+    .flow-step:last-child { border-right: 0; }
+    .flow-step:not(:last-child)::after { content: "->"; position: absolute; z-index: 1; top: 50%; right: -13px; display: grid; width: 26px; height: 26px; place-items: center; border: 1px solid var(--line); border-radius: 50%; color: var(--accent); background: var(--paper); font: .75rem ui-monospace, monospace; transform: translateY(-50%); }
+    .flow-num { display: block; margin-bottom: 40px; color: var(--accent); font: .78rem ui-monospace, monospace; font-weight: 800; }
+    .flow-step h3 { margin-bottom: 8px; font-size: 1.13rem; }
+    .flow-step p { margin-bottom: 0; color: var(--muted); font-size: .92rem; }
+
+    .callout { display: grid; grid-template-columns: auto 1fr; gap: 18px; align-items: start; margin-top: 24px; padding: 20px 22px; border: 1px solid #e7d3ae; border-radius: var(--radius); background: var(--amber-soft); }
+    .callout b { color: var(--amber); font: 800 .76rem ui-monospace, monospace; letter-spacing: .08em; }
+    .callout p { margin: 0; color: #65410e; }
+
+    .trigger-layout { display: grid; grid-template-columns: .82fr 1.18fr; gap: 36px; align-items: start; }
+    .trigger-copy { position: sticky; top: 20px; }
+    .trigger-copy p { color: var(--muted); }
+    .rule-list { display: grid; gap: 10px; }
+    .rule { width: 100%; padding: 18px 19px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); background: var(--surface); text-align: left; cursor: pointer; transition: border-color .2s ease, transform .2s ease, box-shadow .2s ease; }
+    .rule:hover, .rule[aria-pressed="true"] { border-color: #88bba2; box-shadow: 0 10px 22px rgb(28 58 41 / 7%); transform: translateX(4px); }
+    .rule-title { display: block; margin-bottom: 5px; color: var(--accent); font: 750 .86rem ui-monospace, monospace; }
+    .rule-desc { display: block; color: var(--muted); font-size: .93rem; }
+    .answer { min-height: 94px; margin-top: 16px; padding: 20px; border-radius: 12px; color: #113d2d; background: var(--accent-soft); }
+    .answer p { margin: 0; }
+
+    .search-board { display: grid; grid-template-columns: .9fr 1.1fr; gap: 18px; }
+    .search-card { padding: 26px; border-radius: var(--radius); background: var(--surface); box-shadow: 0 12px 32px rgb(28 58 41 / 6%); }
+    .search-card h3 { font-size: 1.18rem; }
+    .chunk { margin: 15px 0; padding: 15px; border: 1px dashed #9bc6af; border-radius: 10px; color: #285d46; background: #f5fbf7; font-size: .9rem; }
+    .chunk small { display: block; margin-bottom: 7px; color: var(--muted); }
+    .aggregate { display: grid; grid-template-columns: 1.25fr .9fr .8fr; gap: 10px; }
+    .aggregate div { padding: 18px 14px; border-radius: 11px; background: #eef4f0; }
+    .aggregate div:nth-child(2) { background: #e4f0e9; }
+    .aggregate div:nth-child(3) { background: #d9eadf; }
+    .aggregate strong { display: block; margin-bottom: 6px; color: var(--accent); }
+    .aggregate span { color: var(--muted); font-size: .83rem; }
+
+    .detail-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+    .detail-card { padding: 24px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+    .detail-card h3 { margin-bottom: 8px; font-size: 1.15rem; }
+    .detail-card p:last-child { margin-bottom: 0; color: var(--muted); }
+    .code-panel { overflow: auto; margin: 22px 0 0; padding: 20px; border: 1px solid #bdd8c9; border-radius: 12px; color: #194c37; background: #f1f8f4; font-size: .84rem; line-height: 1.65; }
+    .code-panel code { white-space: pre; }
+    .case-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; }
+    .case { padding: 22px; border-radius: var(--radius); background: #eef4f0; }
+    .case:nth-child(2) { background: #e1f0e8; }
+    .case:nth-child(3) { background: #f6ead3; }
+    .case h3 { margin-bottom: 10px; font-size: 1.1rem; }
+    .case p { margin-bottom: 0; color: var(--muted); font-size: .92rem; }
+    .case code { color: var(--accent); font-size: .82rem; }
+    .case:nth-child(3) code { color: #80510d; }
+    .resolver-flow { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; gap: 14px; align-items: center; padding: 24px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+    .resolver-flow div { padding: 15px; border-radius: 10px; background: #eef4f0; color: #285d46; font-size: .92rem; text-align: center; }
+    .resolver-flow span { color: var(--accent); font: 1rem ui-monospace, monospace; }
+    .small-note { margin-top: 18px; color: var(--muted); font-size: .9rem; }
+
+    .end-panel { display: grid; grid-template-columns: 1fr auto; gap: 34px; align-items: center; padding: clamp(26px, 5vw, 48px); border-radius: var(--radius); color: #e9f3ed; background: #173c2d; }
+    .end-panel h2 { margin-bottom: 10px; color: #fff; }
+    .end-panel p { max-width: 55ch; margin-bottom: 0; color: #c7d8ce; }
+    .end-panel code { color: #a4d8ba; }
+    .end-mark { display: grid; width: 116px; aspect-ratio: 1; place-items: center; border: 1px solid rgb(255 255 255 / 24%); border-radius: 50%; color: #a4d8ba; font-size: 2.5rem; }
+    footer { padding: 28px 0 40px; color: var(--muted); font-size: .84rem; }
+
+    @media (max-width: 820px) {
+      .hero, .plain-grid, .trigger-layout, .search-board, .end-panel { grid-template-columns: 1fr; }
+      .case-grid { grid-template-columns: 1fr; }
+      .hero { min-height: auto; padding-top: 34px; }
+      h1 { max-width: 11ch; }
+      .flow { grid-template-columns: 1fr 1fr; }
+      .flow-step:nth-child(2) { border-right: 0; }
+      .flow-step:nth-child(1)::after, .flow-step:nth-child(3)::after { right: -13px; }
+      .flow-step:nth-child(2)::after { top: auto; right: 50%; bottom: -13px; transform: translateX(50%) rotate(90deg); }
+      .trigger-copy { position: static; }
+      .end-mark { display: none; }
+    }
+    @media (max-width: 560px) {
+      .shell { width: min(100% - 24px, 1120px); }
+      .topbar nav { display: none; }
+      section { padding: 52px 0; }
+      .flow { grid-template-columns: 1fr; }
+      .flow-step { min-height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+      .flow-step:last-child { border-bottom: 0; }
+      .flow-step:not(:last-child)::after { top: auto; right: 50%; bottom: -13px; transform: translateX(50%) rotate(90deg); }
+      .flow-num { margin-bottom: 19px; }
+      .path-row { grid-template-columns: 1fr; }
+      .path-row .arrow { display: none; }
+      .aggregate { grid-template-columns: 1fr; }
+      .detail-grid { grid-template-columns: 1fr; }
+      .resolver-flow { grid-template-columns: 1fr; }
+      .resolver-flow span { transform: rotate(90deg); text-align: center; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span> Harness wiki</div>
+      <nav aria-label="Điều hướng nhanh"><a href="#luong">Luồng hoạt động</a> <span aria-hidden="true">/</span> <a href="#chi-tiet">Bên trong</a> <span aria-hidden="true">/</span> <a href="#khi-nao">Khi nào chạy</a></nav>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="page-title">
+        <div>
+          <p class="kicker">Stable document IDs</p>
+          <h1 id="page-title">Đổi tên file, link vẫn sống.</h1>
+          <p class="lead">Tính năng này gắn một định danh bền cho wiki, lesson và idea. Đường dẫn file có thể đổi, nhưng tham chiếu vẫn trỏ đúng tài liệu.</p>
+          <a class="cta" href="#luong">Xem cách nó chạy <span aria-hidden="true">↓</span></a>
+        </div>
+        <aside class="id-card" aria-label="Ví dụ stable document link">
+          <div class="id-label">Link được dùng để tham chiếu</div>
+          <code class="uri">oc://doc/6d1e0c8b-...</code>
+          <div class="path-row" aria-label="Đường dẫn cũ đổi sang đường dẫn mới">
+            <code class="path">concepts/auth.md</code><span class="arrow" aria-hidden="true">→</span><code class="path">security/authentication.md</code>
+          </div>
+          <p class="stable">URI không đổi. Resolver trả về đường dẫn mới.</p>
+        </aside>
+      </section>
+
+      <section>
+        <div class="plain-grid">
+          <div>
+            <p class="kicker">Nó là gì</p>
+            <h2>Địa chỉ cố định cho kiến thức.</h2>
+          </div>
+          <div class="definition">
+            <p><strong>Stable ID</strong> không lấy từ tên hay vị trí file. Nó là UUID được lưu trong manifest. Khi doc được rename hoặc move, hệ thống nhận diện lại doc và nối ID cũ với path mới.</p>
+            <p>Vì vậy note, lesson, liên kết từ agent và câu trả lời trước đó không bị gãy chỉ vì bạn sắp xếp lại thư mục.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="luong" aria-labelledby="flow-title">
+        <div class="section-title">
+          <p class="kicker">Luồng hoạt động</p>
+          <h2 id="flow-title">Từ file đến link bền.</h2>
+          <p>Manifest là bản đồ hiện tại. Stable ID là địa chỉ lâu dài. Resolver nối hai phần đó lại.</p>
+        </div>
+        <div class="flow">
+          <article class="flow-step"><span class="flow-num">01</span><h3>Quét wiki</h3><p>Khi một tool wiki được gọi, hệ thống đọc các trang wiki hợp lệ và lấy metadata cần thiết.</p></article>
+          <article class="flow-step"><span class="flow-num">02</span><h3>Ghi manifest</h3><p>Mỗi trang có <code>rel_path</code>, <code>abs_path</code>, mô tả, <code>stable_id</code> và thời điểm cập nhật.</p></article>
+          <article class="flow-step"><span class="flow-num">03</span><h3>Tạo URI</h3><p>Caller dùng <code>oc://doc/&lt;stable_id&gt;</code> thay vì giữ một path dễ đổi.</p></article>
+          <article class="flow-step"><span class="flow-num">04</span><h3>Resolve khi cần</h3><p><code>wiki_resolve</code> hoặc <code>lesson_resolve</code> tìm ID và trả về record cùng path hiện tại.</p></article>
+        </div>
+        <div class="callout">
+          <b>RENAME / MOVE</b>
+          <p>Lần manifest tiếp theo sẽ ghép lại doc theo nội dung và registry. Hai file cùng nội dung nhưng cùng tồn tại vẫn nhận hai ID khác nhau, để link không bị mơ hồ.</p>
+        </div>
+      </section>
+
+      <section id="chi-tiet" aria-labelledby="inside-title">
+        <div class="section-title">
+          <p class="kicker">Bên trong manifest</p>
+          <h2 id="inside-title">Máy lưu những gì?</h2>
+          <p>Manifest là file bản đồ tại <code>llmwiki/wiki/.manifest.json</code>. Nó không thay thế tài liệu. Nó chỉ ghi cách tìm tài liệu ở thời điểm hiện tại.</p>
+        </div>
+        <div class="detail-grid">
+          <article class="detail-card"><h3><code>stable_id</code> và <code>stable_link</code></h3><p><code>stable_id</code> là UUID bền. <code>stable_link</code> là dạng link chuẩn <code>oc://doc/&lt;stable_id&gt;</code> mà agent, note hoặc user có thể lưu lại.</p></article>
+          <article class="detail-card"><h3>Path ngắn và path đầy đủ</h3><p><code>rel_path</code> dùng để đọc dễ và đổi theo wiki root. <code>abs_path</code> là vị trí thật trên máy lúc manifest được tạo.</p></article>
+          <article class="detail-card"><h3>Mô tả và thời điểm đổi</h3><p><code>description</code> là mô tả ngắn của doc. <code>updated_at</code> và metadata file giúp cache biết trang nào cần đọc lại.</p></article>
+          <article class="detail-card"><h3>Registry và lock</h3><p>Registry giữ quan hệ path, nội dung và ID. File <code>.manifest.json.lock</code> chỉ để các process không ghi đè nhau. Lock không phải dữ liệu cần commit.</p></article>
+        </div>
+        <pre class="code-panel" aria-label="Ví dụ một manifest item"><code>{
+  "rel_path": "concepts/authentication.md",
+  "abs_path": "C:\\project\\llmwiki\\wiki\\concepts\\authentication.md",
+  "description": "Authentication and session safety",
+  "stable_id": "6d1e0c8b-...",
+  "stable_link": "oc://doc/6d1e0c8b-...",
+  "updated_at": 1783301818
+}</code></pre>
+      </section>
+
+      <section aria-labelledby="rename-title">
+        <div class="section-title">
+          <p class="kicker">Rule khi file đổi</p>
+          <h2 id="rename-title">Rename, move và copy khác nhau.</h2>
+          <p>Đây là điểm quan trọng để stable link không bị trỏ nhầm vào một bản copy giống hệt.</p>
+        </div>
+        <div class="case-grid">
+          <article class="case"><h3>Chỉ sửa nội dung</h3><p>File vẫn ở path cũ. Registry đã biết path này nên <code>stable_id</code> giữ nguyên, dù nội dung đã thay đổi.</p></article>
+          <article class="case"><h3>Rename hoặc move</h3><p>Path cũ không còn active. Nếu nội dung khớp, registry nhận ra đây là doc cũ và gắn <code>stable_id</code> cũ vào path mới.</p></article>
+          <article class="case"><h3>Copy thành hai file</h3><p>Hai path cùng active không được dùng chung ID. File copy nhận một <code>stable_id</code> mới để resolver không trả nhầm doc.</p></article>
+        </div>
+        <p class="small-note">Wiki scan cũng bỏ qua page symlink nằm ngoài wiki root. Điều này tránh việc một link giả đưa nội dung ngoài project vào manifest.</p>
+      </section>
+
+      <section aria-labelledby="resolver-title">
+        <div class="section-title">
+          <p class="kicker">Resolver</p>
+          <h2 id="resolver-title">Đưa URI vào, lấy doc hiện tại ra.</h2>
+          <p>Resolver nhận cả <code>oc://doc/&lt;stable_id&gt;</code> lẫn ID trần. Wiki resolver còn đọc được legacy URI để link cũ không hỏng ngay.</p>
+        </div>
+        <div class="resolver-flow" aria-label="Luồng resolve wiki">
+          <div><code>oc://doc/...</code><br>caller gửi link</div><span aria-hidden="true">→</span><div>resolver tách<br><code>stable_id</code></div><span aria-hidden="true">→</span><div>manifest trả<br>path hiện tại</div>
+        </div>
+        <div class="detail-grid" style="margin-top: 18px;">
+          <article class="detail-card"><h3>Wiki resolver</h3><p><code>wiki_resolve</code> tìm ID trong manifest local, global hoặc cả hai. Kết quả gồm path, description, scope và stable link để caller đi tiếp.</p></article>
+          <article class="detail-card"><h3>Lesson resolver</h3><p><code>lesson_resolve</code> ưu tiên lesson local rồi mới global. SQLite index lưu <code>stable_id -&gt; byte offset</code>, nên đọc thẳng một record JSONL thay vì lật cả file.</p></article>
+        </div>
+        <pre class="code-panel" aria-label="Ví dụ lesson resolver response"><code>{
+  "doc_type": "idea",
+  "entry_id": "idea-auth-rotation",
+  "entry_date": "2026-09-10",
+  "idea_box": true,
+  "stable_link": "oc://doc/6d1e0c8b-...",
+  "storage_path": ".../lessons.jsonl"
+}</code></pre>
+        <p class="small-note">Nếu SQLite index bị mất hoặc lỗi, resolver mới full-scan JSONL làm fallback. Các record legacy được backfill vào index ở lần resolve đầu.</p>
+      </section>
+
+      <section id="khi-nao" aria-labelledby="trigger-title">
+        <div class="trigger-layout">
+          <div class="trigger-copy">
+            <p class="kicker">Khi nào chạy</p>
+            <h2 id="trigger-title">Không quét nền vô cớ.</h2>
+            <p>Các phần này chạy theo yêu cầu từ MCP tool. Cache chỉ giúp các lần gọi sau nhanh hơn, không thay source file làm sự thật.</p>
+          </div>
+          <div>
+            <div class="rule-list" role="group" aria-label="Các thời điểm tính năng hoạt động">
+              <button class="rule" type="button" aria-pressed="false" aria-controls="rule-answer" data-answer="Khi gọi wiki_manifest, wiki_search, wiki_get_link hoặc wiki_resolve, manifest được đọc hoặc làm mới nếu trang wiki thay đổi. Cache trong process giảm việc parse lặp lại."><span class="rule-title">Wiki tool được gọi</span><span class="rule-desc">Manifest và stable link tham gia vào luồng.</span></button>
+              <button class="rule" type="button" aria-pressed="false" aria-controls="rule-answer" data-answer="Khi gọi lesson_resolve với oc://doc/&lt;stable_id&gt;, resolver tra SQLite index theo byte offset. Nó chỉ quét JSONL toàn bộ khi index bị mất hoặc hỏng."><span class="rule-title">Lesson hoặc idea được resolve</span><span class="rule-desc">Lookup nhanh, có metadata riêng cho idea.</span></button>
+              <button class="rule" type="button" aria-pressed="false" aria-controls="rule-answer" data-answer="Nếu vector index chưa tồn tại, wiki_search không crash. Nó trả fallback có cấu trúc gồm manifest và local keyword search để agent vẫn tiếp tục trả lời được."><span class="rule-title">Index search bị thiếu</span><span class="rule-desc">Fallback có cấu trúc thay vì lỗi trống.</span></button>
+              <button class="rule" type="button" aria-pressed="false" aria-controls="rule-answer" data-answer="Sau khi MCP server restart, cache RAM bắt đầu lại nhưng .manifest.json vẫn còn trên disk. Lần gọi đầu xây lại cache từ source và registry hiện có."><span class="rule-title">Server restart</span><span class="rule-desc">Cache mất, ID bền vẫn còn.</span></button>
+            </div>
+            <div id="rule-answer" class="answer" aria-live="polite" aria-atomic="true"><p><strong>Chọn một tình huống</strong> để xem đúng lúc tính năng chạy.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <section aria-labelledby="fallback-title">
+        <div class="section-title">
+          <p class="kicker">Cache và fallback</p>
+          <h2 id="fallback-title">Nhanh hơn, nhưng không tin cache mù.</h2>
+          <p>Source of truth vẫn là markdown và JSONL trên disk. Cache chỉ tránh đọc lại khi dữ liệu chưa đổi.</p>
+        </div>
+        <div class="detail-grid">
+          <article class="detail-card"><h3>Manifest cache</h3><p>Cache theo target, có hay không gồm source và các wiki root đã resolve. Khi page hoặc registry đổi metadata, cache manifest bị bỏ và build lại.</p></article>
+          <article class="detail-card"><h3>Search cache</h3><p>Chunk và token được reuse để nhanh. Trước khi reuse, search hash nội dung page hiện tại nên không bị lừa nếu ai đó cố giữ lại mtime và size cũ.</p></article>
+          <article class="detail-card"><h3>Vector index không có</h3><p><code>mode=vector</code> không tự build embedding. Nó trả <code>VECTOR_INDEX_NOT_AVAILABLE</code> cùng manifest và local keyword results để caller có phương án tiếp tục.</p></article>
+          <article class="detail-card"><h3>Input không hợp lệ</h3><p>Target ngoài <code>all/local/global</code> hoặc query không phải string trả object có <code>error</code>, <code>results: []</code> và <code>warnings: []</code>. Không ném exception làm agent chết.</p></article>
+        </div>
+        <pre class="code-panel" aria-label="Ví dụ vector fallback response"><code>{
+  "error": "VECTOR_INDEX_NOT_AVAILABLE",
+  "results": ["local keyword matches"],
+  "fallback": {
+    "strategy": "manifest_local_search",
+    "manifest": ["candidate documents"]
+  }
+}</code></pre>
+      </section>
+
+      <section aria-labelledby="search-title">
+        <div class="section-title">
+          <p class="kicker">Search dễ đọc hơn</p>
+          <h2 id="search-title">Tìm đúng ngữ cảnh, không chỉ đúng chữ.</h2>
+          <p>Markdown được chia theo heading path, giữ Unicode an toàn, mỗi chunk gần 1500 ký tự và overlap gần 200 ký tự.</p>
+        </div>
+        <div class="search-board">
+          <article class="search-card">
+            <h3>Chunk có ngữ cảnh</h3>
+            <div class="chunk"><small>heading path: Authentication / Refresh token</small><code>Token rotation phải vô hiệu hóa token cũ ngay sau lần sử dụng...</code></div>
+            <div class="chunk"><small>heading path: Authentication / Session timeout</small><code>Session được giới hạn theo thời gian và yêu cầu xác thực lại...</code></div>
+          </article>
+          <article class="search-card">
+            <h3>Gom kết quả theo câu hỏi</h3>
+            <div class="aggregate">
+              <div><strong>content</strong><span>Ưu tiên đoạn chính xác nhất.</span></div>
+              <div><strong>doc</strong><span>Gom các chunk về một tài liệu.</span></div>
+              <div><strong>folder</strong><span>Nhìn chủ đề ở mức thư mục.</span></div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section aria-labelledby="lesson-title">
+        <div class="end-panel">
+          <div>
+            <p class="kicker">Lesson và idea</p>
+            <h2 id="lesson-title">Cùng URI, thêm ngữ cảnh riêng.</h2>
+            <p>Lesson resolver trả thêm <code>doc_type</code>, <code>entry_id</code>, <code>entry_date</code> và <code>idea_box</code>. Nhờ vậy idea không bị lẫn với lesson thường khi agent tìm lại kinh nghiệm đã lưu.</p>
+          </div>
+          <div class="end-mark" aria-hidden="true">ID</div>
+        </div>
+      </section>
+    </main>
+
+    <footer>Stable IDs, manifest, search fallback và lesson resolver. Source of truth vẫn là file thực tế.</footer>
+  </div>
+  <script>
+    const answer = document.querySelector('.answer');
+    const rules = document.querySelectorAll('.rule');
+    rules.forEach((rule) => {
+      rule.addEventListener('click', () => {
+        rules.forEach((item) => item.setAttribute('aria-pressed', 'false'));
+        rule.setAttribute('aria-pressed', 'true');
+        const paragraph = document.createElement('p');
+        paragraph.textContent = rule.dataset.answer || '';
+        answer.replaceChildren(paragraph);
+      });
+    });
+  </script>
+</body>
+</html>

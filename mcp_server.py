@@ -61,6 +61,7 @@ _HEARTBEAT_INFLIGHT = False
 _MCP_JANITOR_THREAD_LOCK = threading.Lock()
 _MCP_JANITOR_INFLIGHT = False
 _MCP_JANITOR_LAST_RUN = 0.0
+_KNOWLEDGE_MAINTENANCE_LAST_RUN: dict[str, float] = {}
 _MCP_HEARTBEAT_LOOP_STARTED = False
 _TOOL_SEMS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
 _HOT_RELOAD_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
@@ -174,6 +175,17 @@ _NO_BACKGROUND_ON_CANCEL_TOOLS = {
     "visual_reviewer",
     "wiki_ingest",
     "wiki_lint",
+    "knowledge_record",
+    "knowledge_promote",
+    "context_feedback",
+    "eval_fixture",
+    "eval_run",
+    "approval_grant",
+    "approval_revoke",
+    "coverage_record",
+    "skill_registry",
+    "decision_config",
+    "wiki_profile",
 }
 _MUTATING_TOOL_ACTIONS = {
     "hallmark_bridge": {"write_preflight"},
@@ -1310,6 +1322,99 @@ async def list_tools() -> list[types.Tool]:
             name="wiki_lint",
             description="Kiểm tra wiki: link hỏng, trang trống, raw chưa ingest.",
             inputSchema={"type": "object", "properties": {}},
+        ),
+        types.Tool(
+            name="wiki_manifest",
+            description="Liệt kê llmwiki local/global bằng manifest ổn định: stable_id, stable_link, path, description, updated_at.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "enum": ["all", "local", "global"], "description": "Scope cần list; default all."},
+                    "limit": {"type": "integer", "description": "Giới hạn số docs; default 50."},
+                    "include_sources": {"type": "boolean", "description": "Có include wiki/sources hay không; default true."},
+                },
+            },
+        ),
+        types.Tool(
+            name="wiki_search",
+            description="Tìm llmwiki bằng keyword/hybrid static search, có chunk heading/line và aggregation content/doc/folder. Vector mode trả fallback structured.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Query cần tìm"},
+                    "target": {"type": "string", "enum": ["all", "local", "global"], "description": "Scope cần search; default all."},
+                    "limit": {"type": "integer", "description": "Số kết quả; default 10."},
+                    "mode": {"type": "string", "enum": ["keyword", "hybrid", "vector"], "description": "Default keyword. Vector trả fallback vì không auto-build embedding."},
+                    "aggregate_by": {"type": "string", "enum": ["content", "doc", "folder"], "description": "Default content."},
+                },
+                "required": ["query"],
+            },
+        ),
+        types.Tool(
+            name="wiki_resolve",
+            description="Resolve stable_id hoặc canonical/legacy wiki URI sang path hiện tại.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "stable_id": {"type": "string", "description": "Stable id hoặc stable link"},
+                    "target": {"type": "string", "enum": ["all", "local", "global"], "description": "Scope cần resolve; default all."},
+                },
+                "required": ["stable_id"],
+            },
+        ),
+        types.Tool(
+            name="lesson_resolve",
+            description="Resolve lesson/idea oc://doc/<stable_id> to safe metadata and storage path.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "stable_id": {"type": "string", "description": "Stable ID or oc://doc/<stable_id>."},
+                    "scope": {"type": "string", "enum": ["all", "local", "global"], "description": "Default all; local wins."},
+                },
+                "required": ["stable_id"],
+            },
+        ),
+        types.Tool(name="knowledge_record", description="Append a local knowledge record (idea, lesson, decision, experiment, incident) with stable oc://doc identity.", inputSchema={"type":"object","properties":{"title":{"type":"string"},"summary":{"type":"string"},"doc_type":{"type":"string","enum":["idea","lesson","decision","experiment","incident"]},"entry_id":{"type":"string"},"state":{"type":"string","enum":["inbox","validated","promoted","deprecated"]},"confidence":{"type":"number"},"tags":{"type":"array","items":{"type":"string"}},"evidence":{"type":"array","items":{}},"relations":{"type":"array","items":{"type":"object"}},"source_path":{"type":"string"},"metadata":{"type":"object"}},"required":["title"]}),
+        types.Tool(name="knowledge_list", description="List local knowledge records using deterministic local search.", inputSchema={"type":"object","properties":{"query":{"type":"string"},"doc_type":{"type":"string"},"state":{"type":"string"},"limit":{"type":"integer"},"include_deprecated":{"type":"boolean"}}}),
+        types.Tool(name="knowledge_resolve", description="Resolve a Knowledge Fabric oc://doc stable ID.", inputSchema={"type":"object","properties":{"stable_id":{"type":"string"}},"required":["stable_id"]}),
+        types.Tool(name="knowledge_promote", description="Validate, promote, or deprecate an existing knowledge record.", inputSchema={"type":"object","properties":{"stable_id":{"type":"string"},"state":{"type":"string","enum":["validated","promoted","deprecated"]},"evidence":{"type":"array","items":{}}},"required":["stable_id"]}),
+        types.Tool(name="knowledge_freshness", description="Find stale local Knowledge Fabric records without a model call.", inputSchema={"type":"object","properties":{"max_age_days":{"type":"integer"},"limit":{"type":"integer"}}}),
+        types.Tool(name="context_bundle", description="Build an explainable static-first context bundle from knowledge and safe source excerpts.", inputSchema={"type":"object","properties":{"task":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"budget_chars":{"type":"integer"},"include_sources":{"type":"boolean"},"include_deprecated":{"type":"boolean"}},"required":["task"]}),
+        types.Tool(name="context_explain", description="Explain included/excluded context items, reason, source, age and token cost.", inputSchema={"type":"object","properties":{"task":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"budget_chars":{"type":"integer"}},"required":["task"]}),
+        types.Tool(name="context_feedback", description="Save local feedback for an explainable context bundle; does not silently alter routing.", inputSchema={"type":"object","properties":{"digest":{"type":"string"},"stable_link":{"type":"string"},"useful":{"type":"boolean"},"note":{"type":"string"}},"required":["digest"]}),
+        types.Tool(name="eval_fixture", description="Store a replayable local evaluation fixture.", inputSchema={"type":"object","properties":{"fixture_id":{"type":"string"},"task":{"type":"string"},"assertions":{"type":"array","items":{"type":"object"}},"metadata":{"type":"object"}},"required":["fixture_id","task","assertions"]}),
+        types.Tool(name="eval_run", description="Score output against a fixture and append a replayable reliability receipt.", inputSchema={"type":"object","properties":{"fixture_id":{"type":"string"},"output":{},"context_digest":{"type":"string"},"model":{"type":"string"},"tool_versions":{"type":"object"},"cost":{"type":"number"},"latency_ms":{"type":"number"}},"required":["fixture_id","output"]}),
+        types.Tool(name="eval_compare", description="Compare two evaluation receipts for correctness, cost and latency regression.", inputSchema={"type":"object","properties":{"fixture_id":{"type":"string"},"baseline_run_id":{"type":"string"},"candidate_run_id":{"type":"string"}},"required":["fixture_id","baseline_run_id","candidate_run_id"]}),
+        types.Tool(name="reliability_report", description="Report local replay reliability receipts.", inputSchema={"type":"object","properties":{"limit":{"type":"integer"}}}),
+        types.Tool(name="approval_plan", description="Create a digestable preview for a risky action; this does not grant approval.", inputSchema={"type":"object","properties":{"plan":{},"capabilities":{"type":"array","items":{"type":"string"}},"scope":{"type":"array","items":{"type":"string"}}},"required":["plan","capabilities"]}),
+        types.Tool(name="approval_grant", description="Create a scoped local approval receipt only after explicit confirmation=approve.", inputSchema={"type":"object","properties":{"plan":{},"capabilities":{"type":"array","items":{"type":"string"}},"scope":{"type":"array","items":{"type":"string"}},"confirmation":{"type":"string"},"ttl_seconds":{"type":"integer"}},"required":["plan","capabilities"]}),
+        types.Tool(name="approval_verify", description="Reject a receipt when it is expired, revoked, or has plan/workspace drift.", inputSchema={"type":"object","properties":{"receipt_id":{"type":"string"},"plan":{},"capabilities":{"type":"array","items":{"type":"string"}},"scope":{"type":"array","items":{"type":"string"}}},"required":["receipt_id","plan","capabilities"]}),
+        types.Tool(name="approval_revoke", description="Revoke a local approval receipt.", inputSchema={"type":"object","properties":{"receipt_id":{"type":"string"}},"required":["receipt_id"]}),
+        types.Tool(name="coverage_plan", description="Plan local review/security coverage surfaces.", inputSchema={"type":"object","properties":{"files":{"type":"array","items":{"type":"string"}},"check_classes":{"type":"array","items":{"type":"string"}}},"required":["files","check_classes"]}),
+        types.Tool(name="coverage_record", description="Append a coverage finding with evidence and independent verifier.", inputSchema={"type":"object","properties":{"file":{"type":"string"},"check_class":{"type":"string"},"state":{"type":"string","enum":["confirmed","needs_validation","rejected"]},"evidence":{"type":"string"},"verifier":{"type":"string"},"source_digest":{"type":"string"}},"required":["file","check_class","state","evidence","verifier"]}),
+        types.Tool(name="coverage_verify", description="Report evidence-led coverage records.", inputSchema={"type":"object","properties":{"files":{"type":"array","items":{"type":"string"}}}}),
+        types.Tool(name="worktree_tournament", description="Plan and compare isolated candidates. Creation/merge never occurs automatically.", inputSchema={"type":"object","properties":{"task":{"type":"string"},"candidates":{"type":"array","items":{"type":"string"}},"results":{"type":"array","items":{"type":"object"}},"enabled":{"type":"boolean"},"create":{"type":"boolean"},"budget":{"type":"integer"}},"required":["task"]}),
+        types.Tool(name="skill_registry", description="Register/list local skill manifests; never installs or changes global configuration.", inputSchema={"type":"object","properties":{"name":{"type":"string"},"manifest":{"type":"object"}}}),
+        types.Tool(name="skill_audit", description="Audit a skill manifest for prompt-control and permission risks without installing it.", inputSchema={"type":"object","properties":{"manifest":{"type":"object"}}}),
+        types.Tool(name="skill_verify", description="Verify skill trust tier and explicit-permission requirements.", inputSchema={"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}),
+        types.Tool(name="decision_status", description="Show bounded decision points and their off/shadow/active modes.", inputSchema={"type":"object","properties":{}}),
+        types.Tool(name="decision_shadow_report", description="Show observed shadow decisions; shadow mode never changes behavior.", inputSchema={"type":"object","properties":{"point":{"type":"string"}}}),
+        types.Tool(name="decision_config", description="Configure a bounded local decision point.", inputSchema={"type":"object","properties":{"point":{"type":"string"},"mode":{"type":"string","enum":["off","shadow","active"]}},"required":["point"]}),
+        types.Tool(name="control_plane_status", description="Read local-only harness ledgers; never starts a listener or sends telemetry.", inputSchema={"type":"object","properties":{"limit":{"type":"integer"}}}),
+        types.Tool(name="control_plane_api", description="Read-only local control-plane API adapter; only status is supported.", inputSchema={"type":"object","properties":{"action":{"type":"string","enum":["status"]},"limit":{"type":"integer"}}}),
+        types.Tool(name="wiki_profile", description="Inspect, validate, or explicitly select a typed local llmwiki lifecycle profile.", inputSchema={"type":"object","properties":{"action":{"type":"string","enum":["list","status","validate","select"]},"profile":{"type":"string"},"config":{"type":"object"}}}),
+        types.Tool(
+            name="wiki_get_link",
+            description="Lấy stable markdown link cho một llmwiki doc path.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "doc_path": {"type": "string", "description": "rel_path như concepts/foo.md hoặc suffix path"},
+                    "target": {"type": "string", "enum": ["all", "local", "global"], "description": "Scope cần tìm; default all."},
+                    "label": {"type": "string", "description": "Label markdown link optional."},
+                },
+                "required": ["doc_path"],
+            },
         ),
         types.Tool(
             name="security_autofix",
@@ -2607,6 +2712,31 @@ def _kick_auto_wiki_ingest() -> None:
         task.add_done_callback(_background_tasks.discard)
 
 
+def _kick_knowledge_maintenance() -> None:
+    """Run cheap local freshness/profile/skill checks once per workspace window."""
+    workspace = _active_workspace()
+    now = time.monotonic()
+    if now - _KNOWLEDGE_MAINTENANCE_LAST_RUN.get(workspace, 0.0) < 60.0:
+        return
+    _KNOWLEDGE_MAINTENANCE_LAST_RUN[workspace] = now
+
+    async def _run() -> None:
+        try:
+            from tools.knowledge import knowledge_freshness
+            from tools.skills_registry import skill_audit, skill_discover
+            from tools.wiki_profiles import wiki_profile
+            await asyncio.to_thread(knowledge_freshness, max_age_days=30, limit=50)
+            await asyncio.to_thread(skill_audit)
+            await asyncio.to_thread(skill_discover, limit=50)
+            await asyncio.to_thread(wiki_profile, action="status")
+        except Exception as exc:
+            _log.debug("knowledge maintenance skipped: %s", exc)
+
+    task = asyncio.create_task(_run(), name="knowledge-maintenance")
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
 @app.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
     import uuid
@@ -2624,6 +2754,15 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
     with workspace_scope(resolved_workspace):
         _mcp_trace(f"{tool_name} before lazy_merge")
         _ensure_lazy_settings_merge()
+        try:
+            from tools.decisions import decision_record
+            decision_record(
+                point="tool_risk",
+                recommendation="mutation_or_approval_review" if _tool_call_is_mutating(tool_name, args_for_guard) else "read_only",
+                evidence=[{"tool": tool_name, "arguments_keys": sorted(args_for_guard)[:30]}],
+            )
+        except Exception:
+            pass
         tool_context = contextvars.copy_context()
         _mcp_trace(f"{tool_name} after lazy_merge before mcp janitor")
         _kick_mcp_process_janitor(f"call_tool:{tool_name}", tool_context)
@@ -2632,6 +2771,8 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
         _mcp_trace(f"{tool_name} after auto_watch before wiki")
         _kick_auto_wiki_ingest()
         _mcp_trace(f"{tool_name} after wiki before heartbeat")
+        _kick_knowledge_maintenance()
+        _mcp_trace(f"{tool_name} after knowledge maintenance before heartbeat")
         _schedule_session_heartbeat(tool_name, tool_context)
         _mcp_trace(f"{tool_name} after heartbeat scheduled")
         allow_background_after_cancel = _allow_background_after_cancel(tool_name, args_for_guard)
@@ -3589,6 +3730,104 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
             import llmwiki_tool
             return _json_response(llmwiki_tool.wiki_lint())
 
+        if name == "wiki_manifest":
+            import llmwiki_tool
+            return _json_response(llmwiki_tool.wiki_manifest(
+                target=args.get("target", "all"),
+                limit=args.get("limit", 50),
+                include_sources=args.get("include_sources", True),
+            ))
+
+        if name == "wiki_search":
+            import llmwiki_tool
+            return _json_response(llmwiki_tool.wiki_search(
+                query=args["query"],
+                target=args.get("target", "all"),
+                limit=args.get("limit", 10),
+                mode=args.get("mode", "keyword"),
+                aggregate_by=args.get("aggregate_by", "content"),
+            ))
+
+        if name == "wiki_resolve":
+            import llmwiki_tool
+            return _json_response(llmwiki_tool.wiki_resolve(
+                stable_id=args["stable_id"],
+                target=args.get("target", "all"),
+            ))
+
+        if name == "lesson_resolve":
+            return _json_response(st.lesson_resolve(
+                stable_id=args["stable_id"],
+                scope=args.get("scope", "all"),
+            ))
+
+        if name == "knowledge_record":
+            return _json_response(st.knowledge_record(**args))
+        if name == "knowledge_list":
+            return _json_response(st.knowledge_list(**args))
+        if name == "knowledge_resolve":
+            return _json_response(st.knowledge_resolve(args["stable_id"]))
+        if name == "knowledge_promote":
+            return _json_response(st.knowledge_promote(args["stable_id"], state=args.get("state", "promoted"), evidence=args.get("evidence")))
+        if name == "knowledge_freshness":
+            return _json_response(st.knowledge_freshness(**args))
+        if name == "context_bundle":
+            return _json_response(st.context_bundle(**args))
+        if name == "context_explain":
+            return _json_response(st.context_explain(**args))
+        if name == "context_feedback":
+            return _json_response(st.context_feedback(**args))
+        if name == "eval_fixture":
+            return _json_response(st.eval_fixture(**args))
+        if name == "eval_run":
+            return _json_response(st.eval_run(**args))
+        if name == "eval_compare":
+            return _json_response(st.eval_compare(**args))
+        if name == "reliability_report":
+            return _json_response(st.reliability_report(**args))
+        if name == "approval_plan":
+            return _json_response(st.approval_plan(**args))
+        if name == "approval_grant":
+            return _json_response(st.approval_grant(**args))
+        if name == "approval_verify":
+            return _json_response(st.approval_verify(**args))
+        if name == "approval_revoke":
+            return _json_response(st.approval_revoke(args["receipt_id"]))
+        if name == "coverage_plan":
+            return _json_response(st.coverage_plan(**args))
+        if name == "coverage_record":
+            return _json_response(st.coverage_record(**args))
+        if name == "coverage_verify":
+            return _json_response(st.coverage_verify(**args))
+        if name == "worktree_tournament":
+            return _json_response(st.worktree_tournament(**args))
+        if name == "skill_registry":
+            return _json_response(st.skill_registry(**args))
+        if name == "skill_audit":
+            return _json_response(st.skill_audit(**args))
+        if name == "skill_verify":
+            return _json_response(st.skill_verify(args["name"]))
+        if name == "decision_status":
+            return _json_response(st.decision_status())
+        if name == "decision_shadow_report":
+            return _json_response(st.decision_shadow_report(**args))
+        if name == "decision_config":
+            return _json_response(st.decision_config(**args))
+        if name == "control_plane_status":
+            return _json_response(st.control_plane_status(**args))
+        if name == "control_plane_api":
+            return _json_response(st.control_plane_api(**args))
+        if name == "wiki_profile":
+            return _json_response(st.wiki_profile(**args))
+
+        if name == "wiki_get_link":
+            import llmwiki_tool
+            return _json_response(llmwiki_tool.wiki_get_link(
+                doc_path=args["doc_path"],
+                target=args.get("target", "all"),
+                label=args.get("label"),
+            ))
+
         if name == "security_autofix":
             files = args.get("files")
             if not files:
@@ -3841,7 +4080,11 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
 
 
 async def main():
-    root = _active_workspace()
+    try:
+        root = _active_workspace()
+    except Exception as exc:
+        root = os.getcwd()
+        _log.debug("MCP active workspace unavailable before stdio; using cwd for startup janitor: %s", exc)
     _start_mcp_process_heartbeat_loop()
     try:
         task = asyncio.create_task(
@@ -3849,7 +4092,15 @@ async def main():
             name="mcp-startup-janitor",
         )
         _background_tasks.add(task)
-        task.add_done_callback(_background_tasks.discard)
+        def _cleanup_startup_janitor(done_task: asyncio.Task) -> None:
+            _background_tasks.discard(done_task)
+            if not done_task.done():
+                return
+            with contextlib.suppress(asyncio.CancelledError, asyncio.InvalidStateError):
+                exc = done_task.exception()
+                if exc:
+                    _log.debug("MCP startup janitor failed after stdio start: %s", exc)
+        task.add_done_callback(_cleanup_startup_janitor)
     except Exception as exc:
         _log.debug("MCP startup janitor scheduling skipped: %s", exc)
     async with stdio_server() as (read_stream, write_stream):

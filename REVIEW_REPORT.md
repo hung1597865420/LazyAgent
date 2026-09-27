@@ -1,17 +1,23 @@
 # Agent Harness - Báo cáo Review Code tự động
 
-## Kết luận: **🟢 APPROVE**
+## Kết luận: **🔴 FIX FIRST**
 
 ### Tóm tắt:
-Panel không tìm thấy issue nào.
+5 findings (deduped locally — integrity synthesis unavailable).
 
 ## Chi tiết các Findings
 
-✅ Không tìm thấy lỗi nào!
+| Tập tin | Dòng | Mức độ | Nhóm | Lỗi phát hiện | Gợi ý sửa lỗi | Phát hiện bởi |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| tools/knowledge.py | 82 | HIGH | assumption | Concrete scenario: in a writable workspace, create `.harness_knowledge` as a symlink to an external directory, e.g. `ln -s /tmp/outside ws/.harness_knowledge`, then call `knowledge_resolve('anything')` or any path that reaches `_current()`. `_connect(db_path)` runs `path.parent.mkdir(parents=True, exist_ok=True)` and then `sqlite3.connect(str(path))`, following the symlink and creating/opening `/tmp/outside/index.db`. This bypasses the safe-local-IO invariant for workspace-owned state even though JSONL reads use `safe_read_*`. | Make `_connect` take the workspace root and validate/create the parent via `ensure_safe_directory(root, path.parent, create=True)` before sqlite connect, or only call `_connect` after safe directory validation. Add a test: create a temp workspace with `.harness_knowledge` symlinked to another temp dir, call `knowledge_resolve('x')`, assert no `index.db` is created in the external dir and the call returns not_found/fallback without external side effects. | tester |
+| tools/knowledge.py | 81 | MEDIUM | validation | SQLite index creation follows an attacker-controlled .harness_knowledge symlink before the directory is validated. Attack vector: an attacker with write access to the workspace creates `.harness_knowledge` as a symlink to another writable directory outside the workspace, then triggers `knowledge_record()` or `knowledge_resolve()`. `_current()` calls `_connect(db_path)` before `_append()` performs `ensure_safe_directory()`, and `_connect()` uses `path.parent.mkdir(..., exist_ok=True)` plus `sqlite3.connect(str(path))`, following the symlink and creating/modifying `<external-dir>/index.db` outside the workspace. | Validate the managed directory with `ensure_safe_directory()` before any sqlite connection and remove raw `mkdir` from `_connect`. For example:<br><br>```python<br>def _connect(path: Path) -> sqlite3.Connection:<br>    root = _root()<br>    ensure_safe_directory(root, path.parent, create=True)<br>    conn = sqlite3.connect(str(path))<br>    conn.execute("CREATE TABLE IF NOT EXISTS records (stable_id TEXT PRIMARY KEY, offset INTEGER NOT NULL, updated_at TEXT NOT NULL, doc_type TEXT NOT NULL, state TEXT NOT NULL, title TEXT NOT NULL)")<br>    conn.execute("CREATE INDEX IF NOT EXISTS records_state ON records(state, doc_type)")<br>    return conn<br>```<br><br>Also keep callers treating `UnsafeLocalPathError`/`OSError` as fallback, as they already do in most paths. | security |
+| tools/safe_local_io.py | 160 | MEDIUM | race_condition | Concrete race: during `safe_append_text(root/'.harness_approvals/receipts.jsonl', root, ...)`, an attacker with workspace write access replaces `.harness_approvals` with a symlink to `/tmp/outside` after `ensure_safe_directory(root, path.parent, create=True)` validates it but before `os.open(path, O_CREAT|O_APPEND|O_NOFOLLOW, ...)`. `O_NOFOLLOW` protects only the final component, so `os.open` can create `/tmp/outside/receipts.jsonl` before `/proc/self/fd` validation detects the final path is outside and raises. No content is written, but the supposedly fail-closed API still creates an external file as a side effect. | Open parent directories by file descriptor with `openat`/`dir_fd` and `O_NOFOLLOW`, validating each component, then create/open the final file relative to the validated parent fd. Alternatively, revalidate parent via an opened directory fd immediately before final open. Add a stress test that swaps the managed directory with a symlink in a loop while repeatedly calling `safe_append_text`; assert no file is ever created outside the workspace. | tester |
+| tools/context_fabric.py | 26 | LOW | logic | _age_days parses timestamps ending in Z as UTC but converts them with time.mktime(), which interprets the struct_time in local timezone. On non-UTC hosts, knowledge age can be off by the local timezone offset, affecting freshness/scoring explanations. | Use calendar.timegm() for UTC timestamps:<br>import calendar<br>...<br>return max(0, int((time.time() - calendar.timegm(time.strptime(value, "%Y-%m-%dT%H:%M:%SZ"))) // 86400)) | reviewer |
+| tools/safe_local_io.py | 49 | LOW | race_condition | Concrete concurrent-load failure: two threads/processes call a first-time writer such as `approval_grant(...)` or `coverage_record(...)` on a fresh workspace where `.harness_approvals`/`.harness_coverage` does not exist. Both can observe `not current.exists()` at line 49; one creates the directory, the other then raises `FileExistsError` at `current.mkdir()`. Callers catch `OSError` and return fallback like `approval_store_unavailable` even though the store is actually available. This creates flaky behavior only under concurrent initial writes. | Use `current.mkdir(exist_ok=True)` or catch `FileExistsError`, then always `os.lstat(current)` and verify it is a non-symlink directory as already done. Add a test with 20 concurrent initial calls to `approval_grant(... confirmation='approve')` on a new temp workspace and assert all successful calls are granted, with no fallback caused by directory creation race. | tester |
 
 ## Chi tiết cuộc họp Panel
 | Agent Role | Model sử dụng | Trạng thái | Thời gian phản hồi |
 | :--- | :--- | :--- | :--- |
-| REVIEWER | cx/gpt-5.5-review | ✅ | 15.80s |
-| SECURITY | cx/gpt-5.5-review | ✅ | 8.32s |
-| TESTER | cx/gpt-5.5 | ✅ | 34.61s |
+| REVIEWER | cx/gpt-5.5-review | ✅ | 13.92s |
+| SECURITY | cx/gpt-5.5-review | ✅ | 26.37s |
+| TESTER | cx/gpt-5.5 | ✅ | 34.47s |

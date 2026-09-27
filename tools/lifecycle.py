@@ -27,6 +27,7 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
             "install_manifest", "list_agents", "router_quota_status",
             "tool_lifecycle", "session_heartbeat", "coordination_status",
             "active_sessions", "coordination_policy", "mcp_process_janitor",
+            "knowledge_freshness", "decision_status", "control_plane_status", "control_plane_api",
         ],
     },
     "cross_session_coordination": {
@@ -59,6 +60,8 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
             "bug_repro_guard", "graph_minimal_context", "semantic_search",
             "ask_codebase_health", "index_codebase", "ask_codebase", "consult",
             "alt_implementation",
+            "context_bundle", "context_explain", "knowledge_list", "knowledge_resolve",
+            "approval_plan", "worktree_tournament",
         ],
     },
     "during_implementation": {
@@ -87,6 +90,9 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
             "ci_pipeline_validator", "license_scanner", "schema_drift",
             "a11y_auditor", "i18n_auditor", "polyglot_reviewer",
             "performance_regression_detector", "visual_reviewer",
+            "knowledge_record", "knowledge_promote", "context_feedback",
+            "eval_fixture", "eval_run", "coverage_plan", "coverage_record",
+            "skill_audit", "skill_verify", "decision_config",
         ],
     },
     "background_watch": {
@@ -106,6 +112,7 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
             "auto_trigger", "panel_review", "security_autofix",
             "auto_tester", "pr_generator", "doc_sync", "conflict_check",
             "response_quality_gate", "evidence_contract", "anti_loop_guard",
+            "eval_compare", "reliability_report", "coverage_verify", "approval_verify",
         ],
     },
     "release_gate": {
@@ -118,13 +125,19 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
             "breaking_change_detector", "dependency_upgrader",
             "flaky_test_detector", "mutation_tester", "load_tester",
             "chaos_tester", "feature_flag_auditor", "conflict_check",
+            "approval_grant", "approval_revoke",
         ],
     },
     "memory_docs_ops": {
         "when": "On demand or after relevant artifacts change.",
         "purpose": "Memory/wiki/docs/ledger/FinOps maintenance.",
         "tools": [
-            "wiki_ingest", "wiki_lint", "doc_sync", "lesson_curator",
+            "wiki_ingest", "wiki_query", "wiki_lint", "wiki_manifest",
+            "wiki_search", "wiki_resolve", "wiki_get_link",
+            "wiki_profile",
+            "lesson_resolve",
+            "skill_registry", "decision_shadow_report",
+            "doc_sync", "lesson_curator",
             "finops_stats", "context_auditor", "graph_health",
             "graph_minimal_context",
             "response_quality_gate",
@@ -302,8 +315,45 @@ def preflight_trigger(
     files = _norm_files(changed_files)
     text = "\n".join([task or "", diff or "", "\n".join(files)])
     profile = _profile_snapshot()
+    if not text.strip():
+        scope = scope_contract(task=task, changed_files=files, phase="preflight_before_code")
+        return {
+            "status": "completed",
+            "phase": "preflight_before_code",
+            "profile": profile,
+            "files": files,
+            "summary": "preflight selected 0 actions; no required pre-code tools.",
+            "run_now": [],
+            "scope_contract": scope,
+            "evidence_contract": {
+                "schema": "evidence_finding_path.v1",
+                "rule": "Every blocker/finding should carry evidence, affected file/target, impact, and fix path.",
+            },
+            "response_quality_gate": {
+                "schema": "response_quality_rubric.v1",
+                "rule": "Before final answer, self-check correctness/autonomy/actionability/safety/concision without overriding user/developer style rules.",
+            },
+            "workflow_routes": {"status": "skipped", "reason": "empty task"},
+            "integration_routes": {"status": "skipped", "reason": "empty task"},
+            "ui_routes": {"status": "skipped", "reason": "empty task"},
+            "do_not_run_yet": [
+                {"tool": tool, "reason": "post-code/final/release phase; run only after edits or before deploy"}
+                for tool in sorted(POST_CODE_ONLY)
+            ],
+            "watcher_note": "auto_watch is background post-edit only; it must not run this preflight plan because the code may already be written by then.",
+            "next_phase_after_code": "auto_trigger(stage='post_edit') for changed files, then auto_trigger(stage='final') or panel_review before reporting done.",
+        }
     workflow = workflow_router(task=task, changed_files=files, diff=diff)
     integration = integration_router(task=task, changed_files=files, diff=diff)
+    try:
+        from .decisions import decision_record
+        decision_record(
+            point="task_classification",
+            recommendation=str(workflow.get("recommended") or "static_route"),
+            evidence=[{"task": (task or "")[:500], "routes": [row.get("name") for row in workflow.get("routes", [])[:10] if isinstance(row, dict)]}],
+        )
+    except Exception:
+        pass
     scope = scope_contract(task=task, changed_files=files, phase="preflight_before_code")
     ui_route = ui_skill_router(task=task, changed_files=files) if _is_ui(files, text) else {"status": "skipped", "reason": "not UI/UX"}
 
@@ -383,13 +433,18 @@ def preflight_trigger(
         add("prod_readiness_gate", "Release gates are not pre-code; run after implementation/final checks.", args={"changed_files": files, "task": task or "", "mode": mode or "safe"})
 
     run_now_tools = {str(item.get("tool")) for item in run_now if isinstance(item, dict)}
+    summary = (
+        f"preflight selected {len(run_now)} action(s); run required non-blocked items before coding."
+        if run_now else
+        "preflight selected 0 actions; no required pre-code tools."
+    )
 
     return {
         "status": "completed",
         "phase": "preflight_before_code",
         "profile": profile,
         "files": files,
-        "summary": f"preflight selected {len(run_now)} action(s); run required non-blocked items before coding.",
+        "summary": summary,
         "run_now": run_now,
         "scope_contract": scope,
         "evidence_contract": {

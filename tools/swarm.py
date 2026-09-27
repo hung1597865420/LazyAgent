@@ -655,6 +655,7 @@ async def ask_codebase(
     Khi `files` không được cung cấp, tự động dùng CodebaseIndex để tìm các file liên quan nhất.
     """
     warnings = []
+    index_fallback = {"index_missing": False, "strategy": [], "manifest": []}
     config_meta = {
         "timeout_s": _ask_codebase_timeout(),
         "context_cap": _ask_codebase_context_cap(),
@@ -721,6 +722,7 @@ async def ask_codebase(
                 pack.setdefault("requested_files", files or [])
                 pack.setdefault("workspace", config_meta["workspace"])
             payload.setdefault("workspace", config_meta["workspace"])
+            payload.setdefault("index_fallback", index_fallback)
             return payload
         finally:
             workspace_stack.close()
@@ -732,6 +734,7 @@ async def ask_codebase(
             seen[p] = 1.0
         if direct_hits:
             warnings.append(f"Direct symbol scan selected {len(direct_hits)} file(s) for: {question[:80]}")
+            index_fallback["strategy"].append("local_symbol_search")
         try:
             from .codebase_index import get_index
             idx = get_index()
@@ -744,8 +747,25 @@ async def ask_codebase(
             if files:
                 warnings.append(f"Auto-selected {len(files)} file(s) via direct scan/CodebaseIndex for: {question[:80]}")
         except Exception as e:
+            index_fallback["index_missing"] = True
+            index_fallback["strategy"].append("local_symbol_search")
             warnings.append(f"CodebaseIndex lookup failed: {e}")
             files = list(seen.keys())[:_ASK_CODEBASE_MAX_FILES]
+    if not files and not index_md:
+        try:
+            from llmwiki_tool import wiki_search
+            fallback = wiki_search(question, target="local", limit=6, aggregate_by="doc")
+            manifest = fallback.get("results", [])
+            if manifest:
+                index_fallback["strategy"].append("wiki_manifest_local_search")
+                index_fallback["manifest"] = manifest
+                index_md = "=== WIKI MANIFEST FALLBACK ===\n" + "\n".join(
+                    f"- {item.get('rel_path')} | {item.get('stable_link')} | {item.get('description')}"
+                    for item in manifest
+                )
+                warnings.append(f"CodebaseIndex had no usable hits; loaded {len(manifest)} wiki manifest result(s)")
+        except Exception as e:
+            warnings.append(f"Wiki manifest fallback failed: {e}")
     if not files and not index_md:
         return _finish({
             "answer": "",

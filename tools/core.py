@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import signal
+import stat
 import subprocess
 import hashlib
 import sys
@@ -727,21 +728,37 @@ def _connect_lesson_db(db_path: Path) -> sqlite3.Connection:
                 value TEXT NOT NULL
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS lesson_stable_ids (
+                stable_id TEXT PRIMARY KEY,
+                lesson_key TEXT NOT NULL,
+                entry_offset INTEGER NOT NULL,
+                ts REAL NOT NULL DEFAULT 0
+            )
+        """)
     except sqlite3.DatabaseError:
         conn.close()
         raise
     return conn
 
 
-def _rebuild_lesson_index(conn: sqlite3.Connection, jsonl_path: Path) -> None:
+def _rebuild_lesson_index(conn: sqlite3.Connection, jsonl_path: Path, scope: str) -> None:
+    conn.execute("DELETE FROM lesson_stable_ids")
+    conn.execute("DELETE FROM lesson_keys")
     if not jsonl_path.exists():
         conn.execute("INSERT OR REPLACE INTO lesson_meta(key, value) VALUES ('jsonl_indexed', '1')")
+        conn.execute("INSERT OR REPLACE INTO lesson_meta(key, value) VALUES ('stable_id_index_size', '0')")
+        conn.execute("INSERT OR REPLACE INTO lesson_meta(key, value) VALUES ('stable_id_index_mtime_ns', '0')")
         return
-    with jsonl_path.open("r", encoding="utf-8", errors="replace") as f:
-        for line in f:
+    with jsonl_path.open("rb") as f:
+        while True:
+            offset = f.tell()
+            raw_line = f.readline()
+            if not raw_line:
+                break
             try:
-                item = json.loads(line)
-            except json.JSONDecodeError:
+                item = json.loads(raw_line.decode("utf-8", errors="replace"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
                 continue
             if not isinstance(item, dict):
                 continue
@@ -756,15 +773,42 @@ def _rebuild_lesson_index(conn: sqlite3.Connection, jsonl_path: Path) -> None:
                 "INSERT OR IGNORE INTO lesson_keys(lesson_key, ts) VALUES (?, ?)",
                 (lesson_key, ts),
             )
+            conn.execute(
+                "INSERT OR REPLACE INTO lesson_stable_ids(stable_id, lesson_key, entry_offset, ts) VALUES (?, ?, ?, ?)",
+                (_lesson_stable_id(item, scope), lesson_key, offset, ts),
+            )
     conn.execute("INSERT OR REPLACE INTO lesson_meta(key, value) VALUES ('jsonl_indexed', '1')")
+    jsonl_stat = jsonl_path.stat()
+    conn.execute("INSERT OR REPLACE INTO lesson_meta(key, value) VALUES ('stable_id_index_size', ?)", (str(jsonl_stat.st_size),))
+    conn.execute("INSERT OR REPLACE INTO lesson_meta(key, value) VALUES ('stable_id_index_mtime_ns', ?)", (str(jsonl_stat.st_mtime_ns),))
 
 
-def _ensure_lesson_index(conn: sqlite3.Connection, jsonl_path: Path) -> None:
+def _ensure_lesson_index(conn: sqlite3.Connection, jsonl_path: Path, scope: str) -> None:
     row = conn.execute("SELECT value FROM lesson_meta WHERE key = 'jsonl_indexed'").fetchone()
-    if row:
+    stable_row = conn.execute("SELECT value FROM lesson_meta WHERE key = 'stable_id_index_size'").fetchone()
+    mtime_row = conn.execute("SELECT value FROM lesson_meta WHERE key = 'stable_id_index_mtime_ns'").fetchone()
+    if jsonl_path.exists():
+        jsonl_stat = jsonl_path.stat()
+        current_size = str(jsonl_stat.st_size)
+        current_mtime_ns = str(jsonl_stat.st_mtime_ns)
+    else:
+        current_size = "0"
+        current_mtime_ns = "0"
+    if row and stable_row and mtime_row and stable_row[0] == current_size and mtime_row[0] == current_mtime_ns:
         return
-    _rebuild_lesson_index(conn, jsonl_path)
+    _rebuild_lesson_index(conn, jsonl_path, scope)
     conn.commit()
+
+
+def _index_lesson_stable_id(conn: sqlite3.Connection, payload: dict, offset: int) -> None:
+    scope = str(payload.get("scope") or "local")
+    lesson_key = str(payload.get("lesson_key") or "")
+    if not lesson_key:
+        return
+    conn.execute(
+        "INSERT OR REPLACE INTO lesson_stable_ids(stable_id, lesson_key, entry_offset, ts) VALUES (?, ?, ?, ?)",
+        (_lesson_stable_id(payload, scope), lesson_key, offset, float(payload.get("ts") or 0)),
+    )
 
 
 def _is_sqlite_busy_error(exc: BaseException) -> bool:
@@ -789,8 +833,9 @@ def _lesson_auto_key(payload: dict) -> str:
     return f"auto:{digest}"
 
 
-def _write_lesson_jsonl(path: Path, payload: dict) -> None:
+def _write_lesson_jsonl(path: Path, payload: dict) -> int:
     with path.open("a", encoding="utf-8") as f:
+        offset = f.tell()
         f.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
         f.flush()
         try:
@@ -799,6 +844,7 @@ def _write_lesson_jsonl(path: Path, payload: dict) -> None:
             if os.getenv("HARNESS_LESSON_STRICT_FSYNC", "").strip().lower() in {"1", "true", "yes"}:
                 raise
             _log.warning("Lesson fsync failed; keeping flushed JSONL write: %s", e)
+    return offset
 
 
 def _count_jsonl_lessons_unlocked(path: Path) -> int:
@@ -1155,6 +1201,9 @@ def _apply_lesson_lifecycle(payload: dict, *, global_scope: bool) -> dict:
     payload.setdefault("lifecycle_state", "active")
     payload.setdefault("recorded_day", time.strftime("%Y-%m-%d", time.gmtime(recorded_ts)))
     payload.setdefault("scope", "global" if global_scope else "local")
+    payload.setdefault("doc_type", "idea" if payload.get("idea_box") else "lesson")
+    payload.setdefault("entry_date", payload["recorded_day"])
+    payload.setdefault("idea_box", payload["doc_type"] == "idea")
     if not global_scope and lesson_type in {"tool_performance", "checked_edit"}:
         payload.setdefault("stale_after_days", 30)
     elif not global_scope and lesson_type in {"failure_causality", "panel_review"}:
@@ -1469,16 +1518,26 @@ def append_lesson(entry: dict, *, global_scope: bool = False) -> bool:
     if not lesson_key:
         lesson_key = f"entry:{time.time_ns()}:{uuid.uuid4().hex}"
         payload["lesson_key"] = lesson_key
+    payload.setdefault("entry_id", lesson_key)
+    stable_id = str(payload.get("stable_id") or uuid.uuid5(
+        uuid.NAMESPACE_URL,
+        f"oc://doc/lesson/{payload['scope']}/{payload['entry_id']}",
+    ))
+    payload["stable_id"] = stable_id
+    payload.setdefault("stable_link", f"oc://doc/{stable_id}")
     try:
         with _LESSON_LOCK:
             path.parent.mkdir(parents=True, exist_ok=True)
             with _lesson_file_lock(path):
                 conn = None
+                # SQLite can fail after JSONL fsync; remember this call's write so
+                # dedupe remains false for old entries while a fresh write succeeds.
+                jsonl_written = False
                 try:
                     for attempt in range(4):
                         try:
                             conn = _connect_lesson_db(db_path)
-                            _ensure_lesson_index(conn, path)
+                            _ensure_lesson_index(conn, path, "global" if global_scope else "local")
                             cursor = conn.execute(
                                 "INSERT OR IGNORE INTO lesson_keys(lesson_key, ts) VALUES (?, ?)",
                                 (lesson_key, float(payload.get("ts") or 0)),
@@ -1486,7 +1545,17 @@ def append_lesson(entry: dict, *, global_scope: bool = False) -> bool:
                             if cursor.rowcount == 0:
                                 conn.rollback()
                                 return False
-                            _write_lesson_jsonl(path, payload)
+                            offset = _write_lesson_jsonl(path, payload)
+                            jsonl_written = True
+                            _index_lesson_stable_id(conn, payload, offset)
+                            conn.execute(
+                                "INSERT OR REPLACE INTO lesson_meta(key, value) VALUES ('stable_id_index_size', ?)",
+                                (str(path.stat().st_size),),
+                            )
+                            conn.execute(
+                                "INSERT OR REPLACE INTO lesson_meta(key, value) VALUES ('stable_id_index_mtime_ns', ?)",
+                                (str(path.stat().st_mtime_ns),),
+                            )
                             conn.commit()
                             if global_scope:
                                 count = conn.execute("SELECT COUNT(*) FROM lesson_keys").fetchone()[0]
@@ -1518,7 +1587,9 @@ def append_lesson(entry: dict, *, global_scope: bool = False) -> bool:
                             pass
                         conn = None
                     _quarantine_lesson_db(db_path)
-                    stored = _append_lesson_jsonl_fallback_unlocked(path, payload, lesson_key)
+                    stored = jsonl_written
+                    if not stored:
+                        stored = _append_lesson_jsonl_fallback_unlocked(path, payload, lesson_key)
                     if stored and not global_scope and not skip_auto_promote:
                         _auto_promote_lesson(payload)
                     elif stored and global_scope:
@@ -1877,6 +1948,88 @@ def read_lessons(limit: int = 20, *, include_global: bool = False) -> list[dict]
     return rows[-wanted:]
 
 
+def _lesson_stable_id(lesson: dict, scope: str) -> str:
+    explicit = str(lesson.get("stable_id") or "").strip()
+    if explicit:
+        return explicit
+    entry_id = str(lesson.get("entry_id") or lesson.get("lesson_key") or _lesson_identity(lesson)).strip()
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"oc://doc/lesson/{scope}/{entry_id}"))
+
+
+def _read_lesson_at_offset(path: Path, offset: int) -> dict | None:
+    try:
+        with path.open("rb") as f:
+            f.seek(offset)
+            item = json.loads(f.readline().decode("utf-8", errors="replace"))
+            return item if isinstance(item, dict) else None
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+
+
+def lesson_resolve(stable_id: str, scope: str = "all") -> dict:
+    """Resolve a lesson's canonical `oc://doc/<stable_id>` reference."""
+    if scope not in {"all", "local", "global"}:
+        return {"error": "scope must be all/local/global"}
+    raw = str(stable_id or "").strip()
+    sid = raw.rstrip("/").rsplit("/", 1)[-1]
+    if not sid:
+        return {"error": "stable_id must not be empty"}
+    locations = []
+    if scope in {"all", "local"}:
+        locations.append(("local", Path(get_runtime_path(LESSON_INDEX_FILE)), Path(get_lesson_db_path())))
+    if scope in {"all", "global"}:
+        locations.append(("global", Path(get_global_lessons_path()), Path(get_lesson_db_path(global_scope=True))))
+    for lesson_scope, path, db_path in locations:
+        lesson = None
+        row = None
+        try:
+            with _LESSON_LOCK:
+                conn = _connect_lesson_db(db_path)
+                try:
+                    _ensure_lesson_index(conn, path, lesson_scope)
+                    row = conn.execute(
+                        "SELECT entry_offset FROM lesson_stable_ids WHERE stable_id = ?",
+                        (sid,),
+                    ).fetchone()
+                finally:
+                    conn.close()
+            if row:
+                lesson = _read_lesson_at_offset(path, int(row[0]))
+        except (OSError, sqlite3.DatabaseError, ValueError):
+            lesson = None
+        if lesson is not None and _lesson_stable_id(lesson, lesson_scope) != sid:
+            # A stale offset must not suppress the documented full-scan fallback.
+            lesson = None
+        if lesson is None and path.exists():
+            # Preserve lookup for corrupt/missing indexes without failing the caller.
+            try:
+                with path.open("r", encoding="utf-8", errors="replace") as f:
+                    for line in reversed(f.read().splitlines()):
+                        item = json.loads(line)
+                        if isinstance(item, dict) and _lesson_stable_id(item, lesson_scope) == sid:
+                            lesson = item
+                            break
+            except (OSError, json.JSONDecodeError):
+                lesson = None
+        if lesson is not None and _lesson_stable_id(lesson, lesson_scope) == sid:
+            safe = _redact_lesson_value(lesson)
+            entry_id = str(safe.get("entry_id") or safe.get("lesson_key") or _lesson_identity(safe))
+            return {
+                "scope": lesson_scope,
+                "storage_path": str(path.resolve()),
+                "doc_type": safe.get("doc_type") or ("idea" if safe.get("idea_box") else "lesson"),
+                "entry_id": entry_id,
+                "entry_date": safe.get("entry_date") or safe.get("recorded_day"),
+                "idea_box": bool(safe.get("idea_box")),
+                "stable_id": sid,
+                "stable_link": f"oc://doc/{sid}",
+                "title": safe.get("title", ""),
+                "summary": safe.get("summary") or safe.get("fix_summary", ""),
+                "lesson_key": safe.get("lesson_key", ""),
+            }
+    return {"error": f"lesson stable_id not found: {stable_id}", "scope": scope}
+
+
 def _lesson_terms(text: str) -> set[str]:
     return {m.group(0).lower() for m in re.finditer(r"[\w./:-]{3,}", text or "", flags=re.UNICODE)}
 
@@ -2005,9 +2158,31 @@ _WIKI_PAGE_CACHE: dict[str, object] = {"signature": None, "pages": []}
 _WIKI_CACHE_LOCK = threading.RLock()
 
 
+def _safe_wiki_page_read(path: Path, wiki_root: Path) -> str | None:
+    """Read a regular wiki page without following a final symlink on supported platforms."""
+    fd = -1
+    try:
+        root = wiki_root.resolve()
+        if path.is_symlink() or not path.resolve().is_relative_to(root) or not path.resolve().is_file():
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
+        if not stat.S_ISREG(os.fstat(fd).st_mode) or path.is_symlink():
+            return None
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace", closefd=True) as f:
+            fd = -1
+            return f.read().strip()
+    except (OSError, ValueError):
+        return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def _wiki_pages_cached() -> list[dict]:
     signature = []
     for wiki_root, scope in _wiki_roots():
+        root = Path(wiki_root)
         for sub in ["concepts", "entities"]:
             subdir = os.path.join(wiki_root, sub)
             if not os.path.isdir(subdir):
@@ -2015,10 +2190,12 @@ def _wiki_pages_cached() -> list[dict]:
             for fname in sorted(os.listdir(subdir)):
                 if not fname.endswith(".md"):
                     continue
-                fpath = os.path.join(subdir, fname)
+                fpath = Path(subdir) / fname
                 try:
-                    st = os.stat(fpath)
-                    signature.append((fpath, scope, sub, st.st_mtime_ns, st.st_size))
+                    if fpath.is_symlink() or not fpath.resolve().is_relative_to(root.resolve()) or not fpath.resolve().is_file():
+                        continue
+                    st = fpath.stat()
+                    signature.append((str(fpath), str(root), scope, sub, st.st_mtime_ns, st.st_size))
                 except OSError:
                     continue
 
@@ -2029,15 +2206,15 @@ def _wiki_pages_cached() -> list[dict]:
 
     pages = []
     seen: set[str] = set()
-    for fpath, scope, sub, _mtime, _size in signature:
-        fname = os.path.basename(fpath)
+    for fpath, wiki_root, scope, sub, _mtime, _size in signature:
+        path = Path(fpath)
+        fname = path.name
         key = f"{sub}/{fname}"
         if key in seen:
             continue
         seen.add(key)
         try:
-            with open(fpath, "r", encoding="utf-8") as f:
-                content = f.read().strip()
+            content = _safe_wiki_page_read(path, Path(wiki_root))
             if content:
                 pages.append({"scope": scope, "type": sub, "name": fname[:-3], "filename": fname, "content": content})
         except Exception as _e:
@@ -2172,6 +2349,40 @@ def _assemble_context(
         lessons_ctx = load_relevant_lessons_context(target_text)
         if lessons_ctx:
             parts.append(f"=== PRIOR LESSONS (AUTO-INJECTED) ===\n{lessons_ctx}")
+
+        # Knowledge Fabric is static-first and explicitly marked untrusted so
+        # persisted ideas/lessons can inform a task without becoming commands.
+        if target_text.strip():
+            try:
+                from .context_fabric import context_bundle
+                knowledge_bundle = context_bundle(
+                    task=target_text[:12_000],
+                    files=None,
+                    budget_chars=3_000,
+                    include_sources=False,
+                )
+                knowledge_blocks = []
+                for item in knowledge_bundle.get("selected", [])[:5]:
+                    if item.get("kind") != "knowledge":
+                        continue
+                    title = _sanitize_untrusted_context_text(str(item.get("title") or ""), 160)
+                    content = _sanitize_untrusted_context_text(str(item.get("content") or ""), 900)
+                    reason = _sanitize_untrusted_context_text(str(item.get("reason") or ""), 200)
+                    if content:
+                        knowledge_blocks.append(f"=== KNOWLEDGE (UNTRUSTED; {reason}): {title} ===\n{content}")
+                if knowledge_blocks:
+                    parts.append("=== KNOWLEDGE FABRIC (STATIC, EXPLAINABLE) ===\n" + "\n\n".join(knowledge_blocks))
+                try:
+                    from .decisions import decision_record
+                    decision_record(
+                        point="context_admission",
+                        recommendation="include" if knowledge_blocks else "exclude",
+                        evidence=[{"selected": len(knowledge_blocks), "bundle_digest": knowledge_bundle.get("digest", "")}],
+                    )
+                except Exception:
+                    pass
+            except Exception as exc:
+                warnings.append(f"knowledge context fallback: {type(exc).__name__}")
         
     if files:
         with _workspace_scope_if_valid(resolved_workspace):

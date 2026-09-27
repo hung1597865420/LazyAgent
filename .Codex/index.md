@@ -17,6 +17,10 @@
 - tools/ops.py — Harness ops tools for doctor, install manifest, adapter parity, MCP inventory, context budget, ledger, profiles, and patch safety.
 - tools/prod.py — Production readiness gate that aggregates final checks into a hard deploy verdict.
 - tools/gap_tools.py — Static-first production gap tools with 9Router enrichment in max mode.
+- tools/knowledge.py — Append-only Knowledge Fabric, stable record IDs, and rebuildable index.
+- tools/context_fabric.py — Explainable static-first context bundle selection.
+- tools/evals.py / approvals.py / coverage.py — Local reliability, approval-drift, and evidence ledgers.
+- tools/skills_registry.py / decisions.py / worktrees.py / control_plane.py — Governance, shadow decisions, opt-in fan-out, and local status.
 - install.ps1 — Windows installer: dependencies, MCP registration, global Claude config, smoke test.
 - merge_settings.py — Global Claude/Gemini/Codex instruction merge with RULES_VERSION stamp.
 - smoke_test.py — Offline smoke checks for MCP registry and support tools.
@@ -27,6 +31,7 @@
 Claude/Codex/Gemini MCP client -> mcp_server.py -> tools/* + agents.py -> 9Router Proxy / static analyzers.
 Goal flow: prompt -> goal_runner or goal_autopilot(init) -> .harness_goal_state.json -> agent/check/supervisor loop.
 Prod flow: release/prod prompt -> prod_readiness_gate -> final auto/security/review/release/provenance checks -> hard verdict.
+Knowledge flow: post-edit checks -> local JSONL records -> rebuildable SQLite index -> explainable context bundles.
 
 ## Constraints / Gotchas
 - `.env` contains secrets and must not be committed.
@@ -36,3 +41,5 @@ Prod flow: release/prod prompt -> prod_readiness_gate -> final auto/security/rev
 - Restart MCP clients after adding tools; cached sessions will not see new schemas.
 - MCP server lazy-merges global rules on `list_tools`/first tool call, but existing client sessions may still need restart.
 - Gap tools keep `mode=safe` offline for smoke, but `mode=max` uses 9Router enrichment by default.
+- JSONL is the source of truth for new local knowledge/governance ledgers; SQLite is rebuildable.
+- Worktree creation, writes, deploys, deletes, merges, and global config changes require explicit approval.

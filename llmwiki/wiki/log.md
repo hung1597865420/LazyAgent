@@ -14,3 +14,5 @@
 - 2026-07-07 22:45 — session `d5c80e95` — 40 tool calls — files: .env, .env.example, CLAUDE.md, GEMINI.md, MEMORY.md, TECHNIQUES_GUIDE.md, config.py, feedback_auto_init.md …
 - 2026-07-08 15:16 — session `d5c80e95` — 1 tool calls — files: smoke_test.py
 ## 2026-07-17 — source-command-safe-change — runtime-feature-flags
+## 2026-09-10 — source-command-propose — stable-wiki-ids
+## 2026-09-27 — source-command-safe-change — stable-ingest-safety

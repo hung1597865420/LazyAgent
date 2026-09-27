@@ -805,8 +805,11 @@ type: index
 
 ## Sources
 
+- [100926-stable-wiki-ids](sources/draft/100926-stable-wiki-ids.md) — Draft: stable wiki IDs and manifest retrieval
+
 - [frameworks_django](sources/frameworks_django.md) — Source page: Django framework security
 - [170726-runtime-feature-flags](sources/draft/170726-runtime-feature-flags.md) — Draft: runtime feature flags for background automation
+- [270926-stable-ingest-safety](sources/draft/270926-stable-ingest-safety.md) — Draft: raw ingest safety and lesson index refresh
 - [frameworks_fastapi](sources/frameworks_fastapi.md) — Source page: FastAPI framework security
 - [frameworks_nestjs](sources/frameworks_nestjs.md) — Source page: NestJS framework security
 - [frameworks_nextjs](sources/frameworks_nextjs.md) — Source page: Next.js framework security

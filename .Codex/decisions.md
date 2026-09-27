@@ -61,3 +61,7 @@
 ### 2026-07-20 — Switch harness model defaults to Codex provider
 **Decision:** Change default 9Router model mapping from `ag/...` Gemini/Claude routes to `cx/...` OpenAI Codex routes: `cx/gpt-5.4-mini` for non-code/docs, `cx/gpt-5.6-sol` for primary code work, `cx/gpt-5.6-terra` for alternative implementation, and `cx/gpt-5.6-sol-review` for review/security/integrity/architecture roles.
 **Alternatives bỏ:** Keeping Antigravity/Gemini/Claude-backed routes as fallback; user wants to avoid the Google/Antigravity account-ban risk path and use the Codex provider instead.
+
+### 2026-09-27 — Local-first autonomous harness expansion
+**Decision:** Store knowledge, evaluation, approval, coverage, skill, and decision records locally in append-only JSONL; indexes are rebuildable and risky actions require drift-checked receipts.
+**Alternatives bỏ:** Hosted telemetry and opaque database-only state; both weaken portability, inspectability, and multi-repo safety.

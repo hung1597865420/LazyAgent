@@ -1267,6 +1267,63 @@ async def _auto_trigger_inner(
     compact_evidence = _compact_auto_payload(evidence, max_string=500, max_list=6)
     compact_anti_loop = _compact_auto_payload(anti_loop, max_string=500, max_list=8)
     compact_orchestrator = _compact_auto_payload(orchestrator, max_string=700, max_list=8)
+    knowledge_capture = {"status": "skipped"}
+    coverage_capture = {"status": "skipped"}
+    reliability_capture = {"status": "skipped"}
+    decision_capture = {"status": "skipped"}
+    if stage == "post_edit" and files:
+        try:
+            from .knowledge import knowledge_capture_event
+            knowledge_capture = knowledge_capture_event(
+                event="failed_check" if failed_tools else "post_edit",
+                title=f"Post-edit verification: {', '.join(files[:3])}",
+                summary=f"{len(selected)} checks selected; {len(blockers)} blocker(s); {len(failed_tools)} failed tool(s).",
+                evidence=[{"batch_id": batch_id, "diff_hash": diff_hash, "failed_tools": failed_tools[:10]}],
+                metadata={"stage": stage, "files": files[:30], "mode": mode},
+            )
+        except Exception as exc:
+            knowledge_capture = {"status": "fallback", "error": type(exc).__name__}
+    if stage == "post_edit" and files:
+        try:
+            from .coverage import coverage_record
+            coverage_rows = []
+            for result in results[:80]:
+                tool = str(result.get("tool") or "auto_trigger")
+                ok = bool(result.get("ok", False))
+                # Post-edit checks are evidence, not independent final findings.
+                state = "needs_validation" if not ok else "confirmed"
+                for file_name in files[:30]:
+                    coverage_rows.append(coverage_record(
+                        file=file_name,
+                        check_class=tool,
+                        state=state,
+                        evidence=f"batch={batch_id}; stage={stage}; ok={ok}; diff={diff_hash}",
+                        verifier=f"static:{tool}",
+                        source_digest=diff_hash,
+                    ))
+            coverage_capture = {"status": "recorded", "records": len(coverage_rows)}
+        except Exception as exc:
+            coverage_capture = {"status": "fallback", "error": type(exc).__name__}
+        try:
+            from .evals import record_run_receipt
+            reliability_capture = record_run_receipt(
+                task=task or "post-edit verification",
+                context_digest=diff_hash,
+                checks=[{"tool": item.get("tool"), "ok": bool(item.get("ok", False))} for item in results[:80]],
+                outcome="blocked" if blockers else "completed",
+                tool_versions={"auto_trigger": "static"},
+            )
+        except Exception as exc:
+            reliability_capture = {"status": "fallback", "error": type(exc).__name__}
+        try:
+            from .decisions import decision_record
+            decision_capture = decision_record(
+                point="completion",
+                recommendation="block" if blockers else "continue",
+                evidence=[{"batch_id": batch_id, "blockers": len(blockers), "failed_tools": failed_tools[:20]}],
+            )
+        except Exception as exc:
+            decision_capture = {"status": "fallback", "error": type(exc).__name__}
     status = "degraded" if skipped_tools or pending else "completed"
     guidance = "OK to continue; inspect warnings only if relevant."
     if blockers:
@@ -1303,6 +1360,10 @@ async def _auto_trigger_inner(
         "anti_loop_guard": compact_anti_loop,
         "lessons_recorded": lessons_recorded,
         "causality_recorded": causality_recorded,
+        "knowledge_capture": _compact_auto_payload(knowledge_capture, max_string=500, max_list=5),
+        "coverage_capture": _compact_auto_payload(coverage_capture, max_string=500, max_list=5),
+        "reliability_capture": _compact_auto_payload(reliability_capture, max_string=500, max_list=5),
+        "decision_capture": _compact_auto_payload(decision_capture, max_string=500, max_list=5),
         "orchestrator": compact_orchestrator,
         "warnings": _compact_auto_payload(warnings, max_string=400, max_list=10),
     }

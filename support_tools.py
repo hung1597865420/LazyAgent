@@ -7,6 +7,7 @@ optional integration dependency is missing.
 """
 from __future__ import annotations
 
+import threading
 from importlib import import_module
 from typing import Any
 from tools import _EXPORTS as _TOOLS_EXPORTS
@@ -36,6 +37,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "_cleanup_session_backups": ("tools.core", "_cleanup_session_backups"),
     "_extract_and_save_lesson": ("tools.core", "_extract_and_save_lesson"),
     "lesson_curator": ("tools.core", "lesson_curator"),
+    "lesson_resolve": ("tools.core", "lesson_resolve"),
+    "knowledge_capture_event": ("tools.knowledge", "knowledge_capture_event"),
     "run_in_sandbox": ("tools.core", "run_in_sandbox"),
     "SimpleTFIDFSearch": ("tools.core", "SimpleTFIDFSearch"),
     "build_ast_call_graph": ("tools.core", "build_ast_call_graph"),
@@ -162,6 +165,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
 _EXPORTS = {**_TOOLS_EXPORTS, **_EXPORTS}
 
 __all__ = sorted(_EXPORTS)
+_IMPORT_LOCK = threading.RLock()
 
 
 def __getattr__(name: str) -> Any:
@@ -169,6 +173,10 @@ def __getattr__(name: str) -> Any:
         module_name, attr_name = _EXPORTS[name]
     except KeyError as exc:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
-    value = getattr(import_module(module_name), attr_name)
-    globals()[name] = value
-    return value
+    with _IMPORT_LOCK:
+        cached = globals().get(name)
+        if cached is not None:
+            return cached
+        value = getattr(import_module(module_name), attr_name)
+        globals()[name] = value
+        return value

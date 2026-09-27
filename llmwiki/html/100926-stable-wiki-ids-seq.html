@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stable Wiki IDs - Sequence Plan</title>
+<style>
+  :root { color-scheme: light; --old: #4338ca; --new: #047857; --warn: #b45309; --ink: #172033; --paper: #f7f6f1; }
+  body { background: var(--paper); color: var(--ink); font: 16px Georgia, serif; margin: 32px auto; max-width: 880px; padding: 0 18px; }
+  h1 { font-family: "Trebuchet MS", sans-serif; letter-spacing: -.04em; }
+  .hint { color: #5b6473; font: 13px system-ui, sans-serif; }
+  .diagram { border: 1px solid #cfd4dc; margin: 24px 0; padding: 18px; background: #fffefa; cursor: pointer; }
+  .head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+  .badge { background: var(--new); color: white; font: 12px system-ui, sans-serif; padding: 3px 7px; border-radius: 999px; }
+  .lifelines { display: grid; grid-template-columns: repeat(3, 1fr); font: 12px system-ui, sans-serif; text-align: center; margin: 16px 0 8px; }
+  .lifelines span { border-bottom: 1px dashed #94a3b8; padding-bottom: 4px; }
+  .msg { border-left: 4px solid var(--old); margin: 9px 10%; padding: 7px 10px; opacity: .22; transform: translateY(4px); animation: reveal 8s infinite; }
+  .new { border-color: var(--new); animation-delay: 1s; }
+  .warn { border-color: var(--warn); animation-delay: 2s; }
+  .diagram:nth-of-type(3) .msg { animation-delay: 2s; }
+  .diagram:nth-of-type(4) .msg { animation-delay: 4s; }
+  .paused .msg { animation-play-state: paused; }
+  @keyframes reveal { 0%, 17% { opacity: .22; transform: translateY(4px); } 25%, 78% { opacity: 1; transform: translateY(0); } 100% { opacity: .22; transform: translateY(4px); } }
+</style>
+<body>
+<h1>Stable Wiki IDs</h1>
+<p class="hint">Click a diagram to pause or resume. Indigo: existing. Emerald: added/changed. Amber: fallback.</p>
+<section class="diagram">
+  <div class="head"><strong>1. URI contract and resolver compatibility</strong><span class="badge">Codex CLI</span></div>
+  <div class="lifelines"><span>Caller</span><span>Resolver</span><span>Manifest</span></div>
+  <p class="msg">Caller sends legacy or canonical URI.</p><p class="msg new">Resolver normalizes to `stable_id`.</p><p class="msg new">Manifest returns current path and `oc://doc/...` link.</p>
+</section>
+<section class="diagram">
+  <div class="head"><strong>2. Manifest and ask_codebase fallback</strong><span class="badge">Codex CLI</span></div>
+  <div class="lifelines"><span>ask_codebase</span><span>Manifest</span><span>Local search</span></div>
+  <p class="msg">Index lookup runs first.</p><p class="msg warn">Missing index returns structured fallback.</p><p class="msg new">Manifest narrows bounded local search with citations.</p>
+</section>
+<section class="diagram">
+  <div class="head"><strong>3. Chunk, search, and metadata</strong><span class="badge">Codex CLI</span></div>
+  <div class="lifelines"><span>Document</span><span>Chunker</span><span>Search</span></div>
+  <p class="msg new">Chunker preserves heading path and Unicode boundaries.</p><p class="msg new">Search ranks content, doc, or folder aggregation.</p><p class="msg new">Lesson/idea fields persist independently.</p>
+</section>
+<section class="diagram">
+  <div class="head"><strong>4. Smoke checks and docs</strong><span class="badge">Codex CLI</span></div>
+  <div class="lifelines"><span>Tests</span><span>Public API</span><span>README</span></div>
+  <p class="msg">Smoke test creates isolated wiki/lesson fixtures.</p><p class="msg new">Checks prove rename, fallback, Unicode, aggregation, metadata.</p><p class="msg new">README records canonical URI and fallback contract.</p>
+</section>
+<script>document.querySelectorAll('.diagram').forEach((node) => node.addEventListener('click', () => node.classList.toggle('paused')));</script>
+</body>
+</html>

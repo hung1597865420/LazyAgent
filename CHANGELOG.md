@@ -4,6 +4,13 @@ All notable project changes should be recorded here before public releases.
 
 ## Unreleased
 
+- Added a Knowledge Fabric: stable `oc://doc/<id>` records, explainable
+  context bundles, evaluation receipts, approvals, coverage, decision, and
+  skills ledgers.
+- Added durable llmwiki manifests, heading-aware Unicode-safe chunking, and
+  aggregated content/document/folder search with structured fallbacks.
+- Hardened local context, ledger, profile, and manifest I/O against symlink
+  and reparse-point path swaps; unsafe state now falls back without crashing.
 - Added LazyAgent public branding, launch playbook, issue templates, and pull request template.
 - Added dark corporate LazyAgent logo/social preview SVG assets and a 60-second demo script.
 

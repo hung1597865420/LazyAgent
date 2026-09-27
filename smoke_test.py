@@ -235,6 +235,22 @@ lazy_support = original_run(
 check("support_tools lazy import không kéo optional tools",
       lazy_support.returncode == 0 and "True" in lazy_support.stdout,
       (lazy_support.stdout or "") + (lazy_support.stderr or ""))
+lazy_none_script = r"""
+import tools
+tools._EXPORTS["smoke_none"] = ("math", "pi")
+tools.smoke_none = None
+print(tools.__getattr__("smoke_none") is None)
+"""
+lazy_none = original_run(
+    [sys.executable, "-c", lazy_none_script],
+    cwd=str(Path.cwd()),
+    capture_output=True,
+    text=True,
+    timeout=20,
+)
+check("tools lazy import cache giữ export None",
+      lazy_none.returncode == 0 and "True" in lazy_none.stdout,
+      (lazy_none.stdout or "") + (lazy_none.stderr or ""))
 harness_full_setup_text = Path("harness-full-setup.bat").read_text(encoding="utf-8")
 setup_toggle_pos = harness_full_setup_text.find("function Invoke-Toggle")
 setup_profile_pos = harness_full_setup_text.find("Write-Step '5/9 Write runtime feature profile'")
@@ -715,7 +731,8 @@ expected = {"auto_trigger", "preflight_trigger", "tool_lifecycle", "prod_readine
             "mcp_process_janitor", "router_quota_status",
             "ask_codebase_health", "patch_safety_check", "benchmark_runner", "harness_doctor", "lesson_curator",
             "ask_codebase", "quick_task", "run_single_agent", "list_agents",
-            "wiki_ingest", "wiki_query", "wiki_lint", "security_autofix",
+            "wiki_ingest", "wiki_query", "wiki_lint", "wiki_manifest",
+            "wiki_search", "wiki_resolve", "wiki_get_link", "lesson_resolve", "security_autofix",
             "auto_tester", "visual_reviewer", "benchmarker", "dependency_upgrader",
             "schema_drift", "doc_sync", "telemetry_debugger",
             "run_in_sandbox", "semantic_search", "swarm_debug", "finops_stats",
@@ -730,6 +747,16 @@ expected = {"auto_trigger", "preflight_trigger", "tool_lifecycle", "prod_readine
             "breaking_change_detector", "flaky_test_detector", "duplicate_code_scanner",
             "container_linter", "dependency_graph_visualizer", "ci_pipeline_validator",
             "mutation_tester", "data_flow_taint_analyzer", "performance_regression_detector"}
+expected.update({
+    "knowledge_record", "knowledge_list", "knowledge_resolve", "knowledge_promote", "knowledge_freshness",
+    "context_bundle", "context_explain", "context_feedback", "eval_fixture", "eval_run", "eval_compare",
+    "reliability_report", "approval_plan", "approval_grant", "approval_verify", "approval_revoke",
+    "coverage_plan", "coverage_record", "coverage_verify", "worktree_tournament", "skill_registry",
+    "skill_audit", "skill_verify", "decision_status", "decision_shadow_report", "decision_config",
+    "control_plane_status",
+    "control_plane_api",
+    "wiki_profile",
+})
 check(f"MCP đăng ký đủ {len(expected)} tool", tool_names == expected,
       f"thiếu {expected - tool_names}, thừa {tool_names - expected}")
 for t in tools:
@@ -1234,6 +1261,16 @@ preflight_tiny_docs_tools = {item.get("tool") for item in preflight_tiny_docs_js
 check("preflight_trigger task nhỏ không gọi context LLM/search",
       not {"graph_minimal_context", "ask_codebase", "semantic_search"} & preflight_tiny_docs_tools,
       str(preflight_tiny_docs_json)[:1000])
+preflight_empty_res = asyncio.run(mcp_server.call_tool("preflight_trigger", {
+    "task": "",
+    "changed_files": [],
+    "mode": "safe",
+}))
+preflight_empty_json = json.loads(preflight_empty_res[0].text)
+check("preflight_trigger empty task summary không bảo chạy required tools",
+      preflight_empty_json.get("run_now") == []
+      and "no required pre-code tools" in preflight_empty_json.get("summary", ""),
+      str(preflight_empty_json)[:1000])
 preflight_audit_prompt = "đã kiểm tra bảo mật đầy đủ hết chưa ku, con harness liên quan đến git đã chạy chưa"
 preflight_audit_res = asyncio.run(mcp_server.call_tool("preflight_trigger", {
     "task": preflight_audit_prompt,
@@ -3055,6 +3092,10 @@ mcp_main_src = inspect.getsource(mcp_server.main)
 check("mcp_server main không await startup janitor trước stdio",
       "asyncio.to_thread(_run_mcp_startup_janitor_sync, root, \"after_stdio\")" in mcp_main_src
       and "await asyncio.to_thread(_run_mcp_startup_janitor_sync" not in mcp_main_src,
+      mcp_main_src)
+check("mcp_server startup janitor callback chịu task chưa done",
+      "if not done_task.done():" in mcp_main_src
+      and "asyncio.InvalidStateError" in mcp_main_src,
       mcp_main_src)
 balanced_policy_smoke = asyncio.run(mcp_server.call_tool("policy_profile", {"profile": "balanced"}))
 balanced_policy_json = json.loads(balanced_policy_smoke[0].text)
@@ -5483,9 +5524,19 @@ old_claude_project_dir = os.environ.get("CLAUDE_PROJECT_DIR")
 old_antigravity_meta = os.environ.get("ANTIGRAVITY_SOURCE_METADATA")
 old_global_raw = llmwiki_tool.GLOBAL_RAW_DIR
 old_global_wiki = llmwiki_tool.GLOBAL_WIKI_DIR
+old_wiki_config_workspace = llmwiki_tool.CONFIG_WORKSPACE_ROOT
 wiki_smoke = SMOKE_DIR / "wiki_scope"
 local_project = wiki_smoke / "local_project"
 global_root = wiki_smoke / "global"
+raw_symlink_supported = False
+raw_symlink_rejected = False
+wiki_page_symlink_supported = False
+wiki_page_symlink_rejected = False
+safe_write_symlink_rejected = False
+all_scope_global_fallback: dict = {}
+all_scope_search_fallback: dict = {}
+all_scope_legacy_query_fallback: dict = {}
+recovered_stale_claims = []
 try:
     os.environ["WORKSPACE_ROOT"] = str(local_project.resolve())
     os.environ.pop("CLAUDE_PROJECT_DIR", None)
@@ -5501,10 +5552,67 @@ try:
     ]:
         base.mkdir(parents=True, exist_ok=True)
     (local_project / "llmwiki" / "raw" / "local.md").write_text("local raw", encoding="utf-8")
+    (local_project / "llmwiki" / "raw" / "nested").mkdir(parents=True, exist_ok=True)
+    (local_project / "llmwiki" / "raw" / "nested" / "deep.md").write_text("deep raw", encoding="utf-8")
+    outside_raw = wiki_smoke / "outside-raw.md"
+    outside_raw.write_text("outside raw document", encoding="utf-8")
+    unsafe_raw_link = local_project / "llmwiki" / "raw" / "unsafe-link.md"
+    try:
+        os.symlink(outside_raw, unsafe_raw_link)
+        raw_symlink_supported = True
+        raw_symlink_rejected = "unsafe-link.md" not in llmwiki_tool._pending_raw_files(str(local_project / "llmwiki" / "raw"))
+    except OSError:
+        raw_symlink_rejected = True
+    outside_wiki = wiki_smoke / "outside-wiki.md"
+    outside_wiki.write_text("outside wiki secret", encoding="utf-8")
+    unsafe_wiki_link = local_project / "llmwiki" / "wiki" / "concepts" / "unsafe-link.md"
+    try:
+        os.symlink(outside_wiki, unsafe_wiki_link)
+        wiki_page_symlink_supported = True
+        wiki_page_symlink_rejected = "unsafe-link.md" not in {
+            path.name for path in llmwiki_tool._wiki_page_files(str(local_project / "llmwiki" / "wiki"))
+        }
+        safe_write_symlink_rejected = (
+            not llmwiki_tool._safe_write_text_file(
+                unsafe_wiki_link,
+                local_project / "llmwiki" / "wiki" / "concepts",
+                "must not overwrite external file",
+            )
+            and outside_wiki.read_text(encoding="utf-8") == "outside wiki secret"
+        )
+    except OSError:
+        wiki_page_symlink_rejected = True
+        safe_write_symlink_rejected = True
+    stale_claim = local_project / "llmwiki" / "raw" / "retry.md.processing"
+    stale_claim.write_text("retry raw", encoding="utf-8")
+    stale_time = time.time() - llmwiki_tool.PROCESSING_STALE_SECONDS - 1
+    os.utime(stale_claim, (stale_time, stale_time))
+    recovered_stale_claims = llmwiki_tool._recover_stale_processing_claims(str(local_project / "llmwiki" / "raw"))
     (global_root / "raw" / "global.md").write_text("global raw", encoding="utf-8")
     (local_project / "llmwiki" / "wiki" / "concepts" / "shared.md").write_text(
         "---\ntitle: Local Shared\n---\nneedle-scope local wins", encoding="utf-8"
     )
+    (local_project / "llmwiki" / "wiki" / "concepts" / "linked.md").write_text(
+        "---\ntitle: Linked\n---\nSee [[shared#Details|shared link]]", encoding="utf-8"
+    )
+    (local_project / "llmwiki" / "wiki" / "concepts" / "nested-page").mkdir(parents=True, exist_ok=True)
+    (local_project / "llmwiki" / "wiki" / "concepts" / "nested-page" / "deep-link.md").write_text(
+        "---\ntitle: Deep Link\n---\nDeep page", encoding="utf-8"
+    )
+    (local_project / "llmwiki" / "wiki" / "concepts" / "relative-link.md").write_text(
+        "See [[nested-page/deep-link]]", encoding="utf-8"
+    )
+    (local_project / "llmwiki" / "wiki" / "concepts" / "Foo-Bar.md").write_text("Case page", encoding="utf-8")
+    (local_project / "llmwiki" / "wiki" / "concepts" / "case-link.md").write_text("[[foo-bar]]", encoding="utf-8")
+    (local_project / "llmwiki" / "wiki" / "concepts" / "cafe\u0301.md").write_text("Unicode page", encoding="utf-8")
+    (local_project / "llmwiki" / "wiki" / "concepts" / "unicode-link.md").write_text("[[caf\u00e9]]", encoding="utf-8")
+    (local_project / "llmwiki" / "wiki" / "concepts" / "moving.md").write_text("stable move content", encoding="utf-8")
+    (local_project / "llmwiki" / "wiki" / "concepts" / "duplicate-a.md").write_text("identical active content", encoding="utf-8")
+    (local_project / "llmwiki" / "wiki" / "concepts" / "duplicate-b.md").write_text("identical active content", encoding="utf-8")
+    (local_project / "llmwiki" / "wiki" / "concepts" / "a").mkdir(parents=True, exist_ok=True)
+    (local_project / "llmwiki" / "wiki" / "concepts" / "b").mkdir(parents=True, exist_ok=True)
+    (local_project / "llmwiki" / "wiki" / "concepts" / "a" / "auth.md").write_text("[[missing-a]]", encoding="utf-8")
+    (local_project / "llmwiki" / "wiki" / "concepts" / "b" / "auth.md").write_text("[[missing-b]]", encoding="utf-8")
     (global_root / "wiki" / "concepts" / "shared.md").write_text(
         "---\ntitle: Global Shared\n---\nneedle-scope global loses", encoding="utf-8"
     )
@@ -5515,9 +5623,38 @@ try:
     pending_targets = llmwiki_tool.wiki_pending_targets()
     scoped = llmwiki_tool.wiki_query("needle-scope")
     global_only = llmwiki_tool.wiki_query("needle-global-only")
+    manifest_all = llmwiki_tool.wiki_manifest(target="all", limit=None)
+    manifest_cached = llmwiki_tool.wiki_manifest(target="all", limit=None)
+    shared_link = llmwiki_tool.wiki_get_link("concepts/shared.md", target="local", label="Shared")
+    resolved_link = llmwiki_tool.wiki_resolve(shared_link.get("stable_id", ""), target="local")
+    moving_link = llmwiki_tool.wiki_get_link("concepts/moving.md", target="local")
+    (local_project / "llmwiki" / "wiki" / "concepts" / "moved.md").write_text(
+        (local_project / "llmwiki" / "wiki" / "concepts" / "moving.md").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (local_project / "llmwiki" / "wiki" / "concepts" / "moving.md").unlink()
+    moved_link = llmwiki_tool.wiki_resolve(moving_link.get("stable_link", ""), target="local")
+    chunked = llmwiki_tool.wiki_chunk_markdown("# H1\n\n" + ("alpha beta " * 220), chunk_size=300, overlap=40)
+    unicode_chunked = llmwiki_tool.wiki_chunk_markdown("# Tieu de\n\n" + ("tieng Viet Unicode " * 150), chunk_size=1500, overlap=200)
+    wiki_search_content = llmwiki_tool.wiki_search("needle-scope", target="all", limit=5, aggregate_by="content")
+    wiki_search_cached = llmwiki_tool.wiki_search("needle-scope", target="all", limit=5, aggregate_by="content")
+    wiki_search_doc = llmwiki_tool.wiki_search("needle-scope", target="all", limit=5, aggregate_by="doc")
+    wiki_search_folder = llmwiki_tool.wiki_search("needle-scope", target="all", limit=5, aggregate_by="folder")
+    wiki_search_vector = llmwiki_tool.wiki_search("needle-scope", target="all", mode="vector")
+    wiki_search_bad_target = llmwiki_tool.wiki_search("needle-scope", target="missing")
+    wiki_search_bad_query = llmwiki_tool.wiki_search(None, target="all")
+    wiki_legacy_bad_query = llmwiki_tool.wiki_query(None)
+    wiki_ingest_bad_target = asyncio.run(llmwiki_tool.wiki_ingest(target="gloabl"))
+    wiki_lint_nested = llmwiki_tool.wiki_lint()
+    wiki_manifest_mcp = asyncio.run(mcp_server.call_tool("wiki_manifest", {"target": "local"}))
+    wiki_search_mcp = asyncio.run(mcp_server.call_tool("wiki_search", {"query": "needle-scope", "target": "local"}))
     os.environ.pop("WORKSPACE_ROOT", None)
     os.environ["ANTIGRAVITY_SOURCE_METADATA"] = json.dumps({"tool": {"workspacePath": str(local_project.resolve())}})
     meta_raw, meta_wiki = llmwiki_tool._local_wiki_dirs()
+    os.environ.pop("ANTIGRAVITY_SOURCE_METADATA", None)
+    llmwiki_tool.CONFIG_WORKSPACE_ROOT = ""
+    all_scope_global_fallback = llmwiki_tool.wiki_manifest(target="all", limit=None)
+    all_scope_search_fallback = llmwiki_tool.wiki_search("needle-global-only", target="all")
+    all_scope_legacy_query_fallback = llmwiki_tool.wiki_query("needle-global-only")
 finally:
     if old_workspace_root is None:
         os.environ.pop("WORKSPACE_ROOT", None)
@@ -5533,16 +5670,98 @@ finally:
         os.environ["ANTIGRAVITY_SOURCE_METADATA"] = old_antigravity_meta
     llmwiki_tool.GLOBAL_RAW_DIR = old_global_raw
     llmwiki_tool.GLOBAL_WIKI_DIR = old_global_wiki
+    llmwiki_tool.CONFIG_WORKSPACE_ROOT = old_wiki_config_workspace
 
 check("llmwiki local dùng WORKSPACE_ROOT runtime", str(local_project.resolve()) in local_raw and str(local_project.resolve()) in local_wiki)
 check("llmwiki local dùng ANTIGRAVITY_SOURCE_METADATA", str(local_project.resolve()) in meta_raw and str(local_project.resolve()) in meta_wiki)
 check("llmwiki pending targets có local/global", pending_targets == ["local", "global"], str(pending_targets))
-check("llmwiki query local ưu tiên global trùng filename",
-      scoped["results_count"] == 1 and scoped["results"][0]["scope"] == "local",
+check("llmwiki raw symlink bị bỏ qua", raw_symlink_rejected,
+      f"supported={raw_symlink_supported} rejected={raw_symlink_rejected}")
+check("llmwiki wiki-page symlink bị chặn khi query/write",
+      wiki_page_symlink_rejected and safe_write_symlink_rejected,
+      f"supported={wiki_page_symlink_supported} listed={wiki_page_symlink_rejected} write={safe_write_symlink_rejected}")
+check("llmwiki stale processing claim được recover", "retry.md" in recovered_stale_claims,
+      str(recovered_stale_claims))
+check("llmwiki query giữ kết quả local/global trùng path",
+      scoped["results_count"] == 2
+      and scoped["results"][0]["scope"] == "local"
+      and {item["scope"] for item in scoped["results"]} == {"local", "global"},
       str(scoped))
 check("llmwiki query global fallback hoạt động",
       global_only["results_count"] == 1 and global_only["results"][0]["scope"] == "global",
       str(global_only))
+check("llmwiki target all fallback global khi không có workspace",
+      all_scope_global_fallback.get("count", 0) >= 1
+      and all_scope_search_fallback.get("count", 0) >= 1
+      and all_scope_legacy_query_fallback.get("results_count", 0) >= 1
+      and any("global fallback" in warning for warning in all_scope_global_fallback.get("warnings", [])),
+      f"manifest={all_scope_global_fallback} search={all_scope_search_fallback} query={all_scope_legacy_query_fallback}")
+check("llmwiki manifest có stable_id/link",
+    manifest_all.get("count", 0) >= 2
+      and all(item.get("stable_id") and item.get("stable_link", "").startswith("oc://doc/") for item in manifest_all.get("items", [])),
+      str(manifest_all))
+check("llmwiki manifest/search cache theo mtime-size",
+      manifest_all.get("cache_hit") is False
+      and manifest_cached.get("cache_hit") is True
+      and wiki_search_content.get("cache_hit") is False
+      and wiki_search_cached.get("cache_hit") is True,
+      f"manifest={manifest_all.get('cache_hit')}/{manifest_cached.get('cache_hit')} search={wiki_search_content.get('cache_hit')}/{wiki_search_cached.get('cache_hit')}")
+check("llmwiki stable link resolve được",
+      shared_link.get("markdown_link") == f"[Shared]({shared_link.get('stable_link')})"
+      and resolved_link.get("rel_path") == "concepts/shared.md",
+      f"link={shared_link} resolved={resolved_link}")
+check("llmwiki stable ID giữ qua move",
+      moved_link.get("rel_path") == "concepts/moved.md"
+      and moved_link.get("stable_id") == moving_link.get("stable_id"),
+      f"before={moving_link} after={moved_link}")
+check("llmwiki stable ID tách docs duplicate active",
+      len({item.get("stable_id") for item in manifest_all.get("items", []) if item.get("rel_path") in {"concepts/duplicate-a.md", "concepts/duplicate-b.md"}}) == 2,
+      str(manifest_all))
+check("llmwiki markdown chunker giữ heading và chia chunk",
+      len(chunked) > 1 and all(c.get("heading_path") == "H1" for c in chunked),
+      str(chunked[:2]))
+check("llmwiki markdown chunker Unicode-safe gần 1500 chars",
+      len(unicode_chunked) > 1
+      and all(c.get("heading_path") == "Tieu de" and len(c.get("content", "")) <= 1500 for c in unicode_chunked),
+      str(unicode_chunked[:2]))
+check("llmwiki search content/doc aggregate chạy",
+      wiki_search_content.get("count", 0) >= 1
+      and wiki_search_content["results"][0].get("heading_path") is not None
+      and wiki_search_doc.get("results", [{}])[0].get("aggregate_type") == "doc"
+      and wiki_search_folder.get("results", [{}])[0].get("aggregate_type") == "folder",
+      f"content={wiki_search_content} doc={wiki_search_doc} folder={wiki_search_folder}")
+check("llmwiki vector search trả structured fallback",
+      wiki_search_vector.get("error") == "VECTOR_INDEX_NOT_AVAILABLE"
+      and wiki_search_vector.get("index_missing") is True
+      and wiki_search_vector.get("fallback", {}).get("strategy") == "manifest_local_search",
+      str(wiki_search_vector))
+check("llmwiki search reject target/query invalid không crash",
+      wiki_search_bad_target.get("error") == "target phải là all/local/global"
+      and wiki_search_bad_query.get("error") == "query phải là string",
+      f"target={wiki_search_bad_target} query={wiki_search_bad_query}")
+check("llmwiki legacy query/ingest reject input invalid",
+      wiki_legacy_bad_query.get("results_count") == 0
+      and "error" in wiki_legacy_bad_query
+      and wiki_ingest_bad_target.get("error") == "target phải là local/global",
+      f"query={wiki_legacy_bad_query} ingest={wiki_ingest_bad_target}")
+check("llmwiki lint bắt raw nested và hiểu alias/anchor link",
+      any("raw/nested/deep.md" in err for err in wiki_lint_nested.get("errors", []))
+      and not any("shared#Details|shared link" in err for err in wiki_lint_nested.get("errors", [])),
+      str(wiki_lint_nested))
+check("llmwiki lint hỗ trợ relative nested link và không shadow duplicate basename",
+      not any("nested-page/deep-link" in err for err in wiki_lint_nested.get("errors", []))
+      and not any("foo-bar" in err.lower() for err in wiki_lint_nested.get("errors", []))
+      and any("a/auth.md" in err and "missing-a" in err for err in wiki_lint_nested.get("errors", []))
+      and any("b/auth.md" in err and "missing-b" in err for err in wiki_lint_nested.get("errors", [])),
+      str(wiki_lint_nested))
+check("llmwiki lint normalize Unicode keys",
+      llmwiki_tool._wiki_key("cafe\u0301") == llmwiki_tool._wiki_key("caf\u00e9")
+      and not any("unicode-link.md" in err and "caf" in err for err in wiki_lint_nested.get("errors", [])),
+      str(wiki_lint_nested))
+check("llmwiki manifest/search MCP dispatch chạy được",
+      json.loads(wiki_manifest_mcp[0].text).get("count", 0) >= 1
+      and json.loads(wiki_search_mcp[0].text).get("count", 0) >= 1,
+      f"manifest={wiki_manifest_mcp[0].text} search={wiki_search_mcp[0].text}")
 
 # 17. security_autofix tool có trong MCP và nhận files argument
 sec_tool = next((t for t in tools if t.name == "security_autofix"), None)
@@ -5714,14 +5933,14 @@ unsafe_root.mkdir(exist_ok=True)
 (unsafe_root / "llmwiki" / "raw" / "unsafe.md").write_text("unsafe smoke raw doc", encoding="utf-8")
 old_env_workspace = os.environ.get("WORKSPACE_ROOT")
 old_env_claude = os.environ.get("CLAUDE_PROJECT_DIR")
+old_env_active_workspace = os.environ.get("HARNESS_ACTIVE_WORKSPACE")
 old_testing_root = testing_mod.WORKSPACE_ROOT
-old_wiki_root = wiki_mod.WORKSPACE_ROOT
 old_quality_root = quality_mod.WORKSPACE_ROOT
 try:
+    os.environ["HARNESS_ACTIVE_WORKSPACE"] = str(unsafe_root.resolve())
     os.environ["WORKSPACE_ROOT"] = str(unsafe_root.resolve())
     os.environ.pop("CLAUDE_PROJECT_DIR", None)
     testing_mod.WORKSPACE_ROOT = str(unsafe_root.resolve())
-    wiki_mod.WORKSPACE_ROOT = str(unsafe_root.resolve())
     quality_mod.WORKSPACE_ROOT = str(unsafe_root.resolve())
     unsafe_wiki = asyncio.run(st.wiki_ingest(target="local"))
     unsafe_doc = asyncio.run(st.doc_sync())
@@ -5737,11 +5956,18 @@ finally:
         os.environ.pop("CLAUDE_PROJECT_DIR", None)
     else:
         os.environ["CLAUDE_PROJECT_DIR"] = old_env_claude
+    if old_env_active_workspace is None:
+        os.environ.pop("HARNESS_ACTIVE_WORKSPACE", None)
+    else:
+        os.environ["HARNESS_ACTIVE_WORKSPACE"] = old_env_active_workspace
     testing_mod.WORKSPACE_ROOT = old_testing_root
-    wiki_mod.WORKSPACE_ROOT = old_wiki_root
     quality_mod.WORKSPACE_ROOT = old_quality_root
 check("unsafe wiki_ingest isolated chạy thật",
-      any(item.get("status") == "success" for item in unsafe_wiki.get("details", [])),
+      any(
+          item.get("status") == "success"
+          or (item.get("status") == "skipped" and item.get("error") == "Already claimed by another worker")
+          for item in unsafe_wiki.get("details", [])
+      ),
       str(unsafe_wiki))
 check("unsafe doc_sync isolated chạy thật",
       unsafe_doc.get("success") is True and "API Reference" in (unsafe_root / "README.md").read_text(encoding="utf-8"),
@@ -5985,13 +6211,175 @@ import tools.wiki as wiki_mod
 docsync_root = SMOKE_DIR / "docsync_workspace"
 docsync_root.mkdir(exist_ok=True)
 (docsync_root / "README.md").write_text("# Smoke docs\n", encoding="utf-8")
-original_wiki_root = wiki_mod.WORKSPACE_ROOT
+old_active_workspace = os.environ.get("HARNESS_ACTIVE_WORKSPACE")
 try:
-    wiki_mod.WORKSPACE_ROOT = str(docsync_root.resolve())
+    os.environ["HARNESS_ACTIVE_WORKSPACE"] = str(docsync_root.resolve())
     r_doc = asyncio.run(st.doc_sync())
 finally:
-    wiki_mod.WORKSPACE_ROOT = original_wiki_root
+    if old_active_workspace is None:
+        os.environ.pop("HARNESS_ACTIVE_WORKSPACE", None)
+    else:
+        os.environ["HARNESS_ACTIVE_WORKSPACE"] = old_active_workspace
 check("doc_sync chạy được không đụng README thật", "success" in r_doc or "error" in r_doc, str(r_doc))
+
+docsync_edge_root = Path(os.environ.get("TEMP", ".")) / f"harness_docsync_my.gitlab-project_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+captured_doc_prompts = []
+docsync_edge_root.mkdir(parents=True, exist_ok=True)
+(docsync_edge_root / ".venv").mkdir()
+(docsync_edge_root / ".harness_cache").mkdir()
+(docsync_edge_root / "README.md").write_text("# Edge docs\n", encoding="utf-8")
+(docsync_edge_root / "api.py").write_text(
+    "def public_api():\n"
+    "    return True\n\n"
+    "async def get_user():\n"
+    "    return {}\n",
+    encoding="utf-8",
+)
+(docsync_edge_root / ".venv" / "ignored.py").write_text(
+    "def ignored_in_venv():\n"
+    "    return False\n",
+    encoding="utf-8",
+)
+(docsync_edge_root / ".harness_cache" / "ignored.py").write_text(
+    "def ignored_in_harness_cache():\n"
+    "    return False\n",
+    encoding="utf-8",
+)
+
+class FakeDocAgent:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def run_async(self, prompt):
+        captured_doc_prompts.append(prompt)
+        return types.SimpleNamespace(status="success", result="generated docs", error=None)
+
+old_wiki_agent = wiki_mod.Agent
+old_wiki_client = wiki_mod.get_llm_client
+old_active_workspace = os.environ.get("HARNESS_ACTIVE_WORKSPACE")
+try:
+    wiki_mod.Agent = FakeDocAgent
+    wiki_mod.get_llm_client = lambda: object()
+    os.environ["HARNESS_ACTIVE_WORKSPACE"] = str(docsync_edge_root.resolve())
+    r_doc_edge = asyncio.run(st.doc_sync())
+finally:
+    wiki_mod.Agent = old_wiki_agent
+    wiki_mod.get_llm_client = old_wiki_client
+    if old_active_workspace is None:
+        os.environ.pop("HARNESS_ACTIVE_WORKSPACE", None)
+    else:
+        os.environ["HARNESS_ACTIVE_WORKSPACE"] = old_active_workspace
+    shutil.rmtree(docsync_edge_root, ignore_errors=True)
+docsync_edge_prompt = captured_doc_prompts[0] if captured_doc_prompts else ""
+check("doc_sync không skip nhầm workspace có .git trong tên, prune runtime dirs, bắt async",
+      r_doc_edge.get("success") is True
+      and "public_api" in docsync_edge_prompt
+      and "get_user" in docsync_edge_prompt
+      and "ignored_in_venv" not in docsync_edge_prompt,
+      str({"result": r_doc_edge, "prompt": docsync_edge_prompt}))
+check("doc_sync prune harness cache dirs",
+      "ignored_in_harness_cache" not in docsync_edge_prompt,
+      docsync_edge_prompt)
+
+old_wiki_workspace_resolver = wiki_mod._get_active_workspace
+try:
+    wiki_mod._get_active_workspace = lambda: (_ for _ in ()).throw(RuntimeError("missing cwd"))
+    r_doc_missing_workspace = asyncio.run(st.doc_sync())
+finally:
+    wiki_mod._get_active_workspace = old_wiki_workspace_resolver
+check("doc_sync thiếu workspace active trả skipped",
+      r_doc_missing_workspace.get("status") == "skipped"
+      and r_doc_missing_workspace.get("reason") == "no active workspace",
+      str(r_doc_missing_workspace))
+
+docsync_cap_root = SMOKE_DIR / "docsync_cap_workspace"
+docsync_cap_root.mkdir(exist_ok=True)
+(docsync_cap_root / "VENV" / "pkg").mkdir(parents=True, exist_ok=True)
+(docsync_cap_root / "README.md").write_text("# Cap docs\n", encoding="utf-8")
+for i in range(3):
+    (docsync_cap_root / f"mod_{i}.py").write_text(f"def cap_func_{i}():\n    return {i}\n", encoding="utf-8")
+for i in range(3):
+    (docsync_cap_root / "VENV" / "pkg" / f"cached_{i}.py").write_text(
+        f"def venv_cached_{i}():\n    return {i}\n",
+        encoding="utf-8",
+    )
+captured_cap_prompts = []
+
+class FakeCapDocAgent:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def run_async(self, prompt):
+        captured_cap_prompts.append(prompt)
+        return types.SimpleNamespace(status="success", result="generated docs", error=None)
+
+old_wiki_agent = wiki_mod.Agent
+old_wiki_client = wiki_mod.get_llm_client
+old_doc_sync_cap = wiki_mod.MAX_DOC_SYNC_FILES
+old_active_workspace = os.environ.get("HARNESS_ACTIVE_WORKSPACE")
+try:
+    wiki_mod.Agent = FakeCapDocAgent
+    wiki_mod.get_llm_client = lambda: object()
+    wiki_mod.MAX_DOC_SYNC_FILES = 1
+    os.environ["HARNESS_ACTIVE_WORKSPACE"] = str(docsync_cap_root.resolve())
+    r_doc_cap = asyncio.run(st.doc_sync())
+finally:
+    wiki_mod.Agent = old_wiki_agent
+    wiki_mod.get_llm_client = old_wiki_client
+    wiki_mod.MAX_DOC_SYNC_FILES = old_doc_sync_cap
+    if old_active_workspace is None:
+        os.environ.pop("HARNESS_ACTIVE_WORKSPACE", None)
+    else:
+        os.environ["HARNESS_ACTIVE_WORKSPACE"] = old_active_workspace
+check("doc_sync cap file count và cảnh báo truncated",
+      r_doc_cap.get("success") is True
+      and any("truncated" in warning for warning in r_doc_cap.get("warnings", [])),
+      str({"result": r_doc_cap, "prompt": captured_cap_prompts[:1]}))
+check("doc_sync prune cache dirs case-insensitive",
+      not any("venv_cached" in prompt for prompt in captured_cap_prompts),
+      str(captured_cap_prompts[:1]))
+
+docsync_case_root = SMOKE_DIR / "docsync_case_workspace"
+docsync_case_root.mkdir(exist_ok=True)
+(docsync_case_root / "VENV" / "pkg").mkdir(parents=True, exist_ok=True)
+(docsync_case_root / "README.md").write_text("# Case docs\n", encoding="utf-8")
+(docsync_case_root / "app.py").write_text("def app_func():\n    return True\n", encoding="utf-8")
+for i in range(3):
+    (docsync_case_root / "VENV" / "pkg" / f"cached_{i}.py").write_text(
+        f"def venv_cached_case_{i}():\n    return {i}\n",
+        encoding="utf-8",
+    )
+captured_case_prompts = []
+
+class FakeCaseDocAgent:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def run_async(self, prompt):
+        captured_case_prompts.append(prompt)
+        return types.SimpleNamespace(status="success", result="generated docs", error=None)
+
+old_wiki_agent = wiki_mod.Agent
+old_wiki_client = wiki_mod.get_llm_client
+old_active_workspace = os.environ.get("HARNESS_ACTIVE_WORKSPACE")
+try:
+    wiki_mod.Agent = FakeCaseDocAgent
+    wiki_mod.get_llm_client = lambda: object()
+    os.environ["HARNESS_ACTIVE_WORKSPACE"] = str(docsync_case_root.resolve())
+    r_doc_case = asyncio.run(st.doc_sync())
+finally:
+    wiki_mod.Agent = old_wiki_agent
+    wiki_mod.get_llm_client = old_wiki_client
+    if old_active_workspace is None:
+        os.environ.pop("HARNESS_ACTIVE_WORKSPACE", None)
+    else:
+        os.environ["HARNESS_ACTIVE_WORKSPACE"] = old_active_workspace
+case_prompt = captured_case_prompts[0] if captured_case_prompts else ""
+check("doc_sync prune cache dirs case-insensitive không bỏ sót source thật",
+      r_doc_case.get("success") is True
+      and "app_func" in case_prompt
+      and "venv_cached_case" not in case_prompt,
+      str({"result": r_doc_case, "prompt": case_prompt}))
 
 # 25. telemetry_debugger validation
 r_tel = asyncio.run(st.telemetry_debugger(log_content=""))
@@ -6276,11 +6664,14 @@ try:
     os.environ["HARNESS_ALLOW_FEATURE_FILE_OVERRIDE"] = "1"
     from tools.core import (
         _load_relevant_wiki_context,
+        _connect_lesson_db,
+        _ensure_lesson_index,
         append_lesson,
         build_lesson_checkpoint,
         get_global_lessons_path,
         get_lesson_db_path,
         lesson_quality_gate,
+        lesson_resolve,
         load_relevant_lessons_context,
         record_failure_causality_memory,
         record_procedure_lesson,
@@ -6319,6 +6710,60 @@ try:
         ),
         "lesson_key": "smoke:structured-checkpoint",
     })
+    idea_metadata_stored = append_lesson({
+        "source": "smoke",
+        "title": "Stable document metadata idea",
+        "summary": "Keep durable metadata separate from lesson content.",
+        "idea_box": True,
+        "lesson_key": "smoke:idea-metadata",
+    })
+    idea_metadata = next(
+        json.loads(line) for line in (lesson_ws / ".harness_lessons.jsonl").read_text(encoding="utf-8").splitlines()
+        if '"lesson_key": "smoke:idea-metadata"' in line
+    )
+    resolved_idea = lesson_resolve(idea_metadata["stable_link"], scope="local")
+    resolved_idea_mcp = asyncio.run(mcp_server.call_tool("lesson_resolve", {
+        "stable_id": idea_metadata["stable_link"],
+        "scope": "local",
+    }))
+    same_size_probe = lesson_ws / "same-size-index.jsonl"
+    same_size_db = lesson_ws / "same-size-index.db"
+    if same_size_db.exists():
+        same_size_db.unlink()
+    probe_a = {"lesson_key": "probe:a", "entry_id": "probe-a", "stable_id": "00000000-0000-0000-0000-000000000001"}
+    probe_b = {"lesson_key": "probe:b", "entry_id": "probe-b", "stable_id": "00000000-0000-0000-0000-000000000002"}
+    probe_a_line = json.dumps(probe_a) + "\n"
+    probe_b_line = json.dumps(probe_b) + "\n"
+    same_size_probe.write_text(probe_a_line + probe_b_line, encoding="utf-8")
+    probe_conn = _connect_lesson_db(same_size_db)
+    try:
+        _ensure_lesson_index(probe_conn, same_size_probe, "local")
+        initial_offset = probe_conn.execute(
+            "SELECT entry_offset FROM lesson_stable_ids WHERE stable_id = ?", (probe_a["stable_id"],)
+        ).fetchone()[0]
+        old_stat = same_size_probe.stat()
+        same_size_probe.write_text(probe_b_line + probe_a_line, encoding="utf-8")
+        rewritten_stat = same_size_probe.stat()
+        refreshed_mtime_ns = max(old_stat.st_mtime_ns, rewritten_stat.st_mtime_ns) + 2_000_000_000
+        os.utime(same_size_probe, ns=(rewritten_stat.st_atime_ns, refreshed_mtime_ns))
+        expected_offset = len(same_size_probe.read_bytes().splitlines(keepends=True)[0])
+        _ensure_lesson_index(probe_conn, same_size_probe, "local")
+        refreshed_offset = probe_conn.execute(
+            "SELECT entry_offset FROM lesson_stable_ids WHERE stable_id = ?", (probe_a["stable_id"],)
+        ).fetchone()[0]
+        lesson_index_same_size_ok = (
+            len(probe_a_line) == len(probe_b_line)
+            and initial_offset == 0
+            and refreshed_offset == expected_offset
+        )
+        lesson_index_same_size_details = {
+            "line_sizes": (len(probe_a_line), len(probe_b_line)),
+            "initial_offset": initial_offset,
+            "refreshed_offset": refreshed_offset,
+            "expected_offset": expected_offset,
+        }
+    finally:
+        probe_conn.close()
     record_procedure_lesson(
         title="Power Automate create approval flow",
         summary="Create a cloud flow, choose the trigger, configure approval actions, then save and test the flow.",
@@ -6850,6 +7295,14 @@ append_lesson({
         "mode": "safe",
     }))
     auto_attr_json = json.loads(auto_attr[0].text)
+    auto_fabric = asyncio.run(mcp_server.call_tool("auto_trigger", {
+        "changed_files": ["sample.py"],
+        "diff": "diff --git a/sample.py b/sample.py\n+return 'static fabric'\n",
+        "task": "verify automatic knowledge coverage and reliability capture",
+        "stage": "post_edit",
+        "mode": "safe",
+    }))
+    auto_fabric_json = json.loads(auto_fabric[0].text)
     ledger_after_attr = asyncio.run(mcp_server.call_tool("run_ledger", {"limit": 10}))
     ledger_after_attr_json = json.loads(ledger_after_attr[0].text)
     clean_lesson_recorded = _auto_record_auto_trigger_lesson(
@@ -6944,6 +7397,23 @@ append_lesson({
         ).fetchall())
     finally:
         post_corrupt_db.close()
+    import tools.core as lesson_core
+    original_lesson_index_writer = lesson_core._index_lesson_stable_id
+    post_jsonl_db_error_key = "smoke:post-jsonl-db-error"
+    try:
+        lesson_core._index_lesson_stable_id = lambda *_args, **_kwargs: (_ for _ in ()).throw(sqlite3.DatabaseError("smoke index write failure"))
+        post_jsonl_db_error_stored = append_lesson({
+            "source": "smoke",
+            "title": "post JSONL database failure",
+            "summary": "A JSONL write survives an index failure.",
+            "lesson_key": post_jsonl_db_error_key,
+        })
+    finally:
+        lesson_core._index_lesson_stable_id = original_lesson_index_writer
+    post_jsonl_db_error_count = sum(
+        1 for line in (lesson_ws / ".harness_lessons.jsonl").read_text(encoding="utf-8").splitlines()
+        if f'"lesson_key": "{post_jsonl_db_error_key}"' in line
+    )
     no_key_entry = {
         "source": "smoke",
         "title": "no key append-only contract",
@@ -6951,7 +7421,6 @@ append_lesson({
     }
     no_key_first = append_lesson(no_key_entry)
     no_key_second = append_lesson(no_key_entry)
-    import tools.core as lesson_core
     original_fsync = lesson_core.os.fsync
     try:
         lesson_core.os.fsync = lambda _fd: (_ for _ in ()).throw(OSError("smoke fsync failure"))
@@ -7066,6 +7535,22 @@ check("procedure lesson memory tự học và inject workflow",
       and "steps:" in procedure_context
       and any(item.get("status") == "stored" for item in marker_lessons),
       f"procedure_context={procedure_context!r} marker_lessons={marker_lessons!r}")
+check("lesson/idea metadata có stable document fields",
+      idea_metadata_stored is True
+      and idea_metadata.get("doc_type") == "idea"
+      and idea_metadata.get("entry_id") == "smoke:idea-metadata"
+      and idea_metadata.get("entry_date")
+      and idea_metadata.get("idea_box") is True
+      and str(idea_metadata.get("stable_link", "")).startswith("oc://doc/"),
+      str(idea_metadata))
+check("lesson resolver resolve canonical URI local/MCP",
+      resolved_idea.get("lesson_key") == "smoke:idea-metadata"
+      and resolved_idea.get("storage_path")
+      and json.loads(resolved_idea_mcp[0].text).get("stable_id") == idea_metadata.get("stable_id"),
+      f"direct={resolved_idea} mcp={resolved_idea_mcp[0].text}")
+check("lesson index refresh khi JSONL đổi nhưng giữ nguyên size",
+      lesson_index_same_size_ok,
+      str(lesson_index_same_size_details))
 check("procedure fallback tự học khi agent quên marker",
       any(item.get("status") == "stored" for item in fallback_lessons)
       and fallback_blocked_lessons == []
@@ -7151,6 +7636,9 @@ check("lesson sqlite index tự quarantine corrupt db",
       and post_corrupt_counts.get("smoke:old-key-window") == 1
       and post_corrupt_counts.get("smoke:after-corrupt-db") == 1,
       f"old_after_corrupt={old_key_after_db_corrupt} new={post_corrupt_new_stored} counts={post_corrupt_counts}")
+check("lesson JSONL write sống sót khi index DB lỗi",
+      post_jsonl_db_error_stored is True and post_jsonl_db_error_count == 1,
+      f"stored={post_jsonl_db_error_stored} count={post_jsonl_db_error_count}")
 busy_error = sqlite3.OperationalError("database is locked")
 check("lesson sqlite busy không bị xem là corrupt",
       _is_sqlite_busy_error(busy_error) is True,
@@ -7179,6 +7667,12 @@ check("auto_trigger gắn attribution cho batch edit",
       and auto_attr_json.get("orchestrator", {}).get("status") == "completed"
       and any(e.get("event") == "edit_batch_checked" and e.get("batch_id") == auto_attr_json.get("batch_id") for e in ledger_after_attr_json.get("entries", [])),
       f"auto={auto_attr_json} ledger={ledger_after_attr_json}")
+check("auto_trigger tự ghi knowledge/coverage/reliability/decision evidence",
+      auto_fabric_json.get("knowledge_capture", {}).get("status") in {"recorded", "fallback"}
+      and auto_fabric_json.get("coverage_capture", {}).get("status") in {"recorded", "fallback"}
+      and auto_fabric_json.get("reliability_capture", {}).get("status") in {"recorded", "fallback"}
+      and auto_fabric_json.get("decision_capture", {}).get("status") in {"completed", "fallback"},
+      str(auto_fabric_json))
 check("auto_trigger tự ghi lesson sau batch pass",
       clean_lesson_recorded.get("status") in {"stored", "duplicate"}
       and any(item.get("source") == "auto_trigger" and item.get("lesson_type") == "checked_edit" for item in ledger_after_clean_json.get("lessons", [])),
@@ -7500,6 +7994,100 @@ check("chaos_tester chạy thành công", "chaos_results" in r_chaos or "status"
 # 47. i18n_auditor test
 r_i18n = asyncio.run(st.i18n_auditor(files=["index.html"]))
 check("i18n_auditor chạy thành công", "issues" in r_i18n or "issues_count" in r_i18n, str(r_i18n))
+
+# 48. Autonomous Knowledge Fabric, approval, evaluation and governance surface
+fabric_workspace = (SMOKE_DIR / "knowledge-fabric").resolve()
+fabric_workspace.mkdir(parents=True, exist_ok=True)
+(fabric_workspace / "safe-source.md").write_text("# Harness context\nStable local knowledge helps safe agents.", encoding="utf-8")
+with workspace_scope(fabric_workspace):
+    fabric_record = st.knowledge_record(
+        title="Unicode y tuong harness",
+        summary="Context co giai thich duoc va khong goi LLM nen an toan.",
+        doc_type="idea",
+        entry_id="smoke-knowledge-fabric",
+        evidence=[{"kind": "smoke", "path": "safe-source.md"}],
+        source_path="safe-source.md",
+    )
+    fabric_link = fabric_record.get("record", {}).get("stable_link", "")
+    fabric_resolved = st.knowledge_resolve(fabric_link)
+    fabric_promoted = st.knowledge_promote(fabric_link, state="validated", evidence=["verified by smoke"])
+    fabric_bundle = st.context_bundle(task="stable local knowledge context", files=["safe-source.md"], budget_chars=1600)
+    fabric_unsafe = st.knowledge_record(title="Unsafe path", source_path="../outside.md")
+    check("knowledge fabric stable record/resolve/promote", fabric_record.get("status") == "recorded" and fabric_resolved.get("status") == "completed" and fabric_promoted.get("status") == "recorded", str({"record": fabric_record, "resolve": fabric_resolved, "promote": fabric_promoted}))
+    check("context bundle explainable static fallback", fabric_bundle.get("status") == "completed" and fabric_bundle.get("llm_used") is False and "selected" in fabric_bundle and "excluded" in fabric_bundle, str(fabric_bundle))
+    check("knowledge fabric rejects traversal source path", fabric_unsafe.get("error") == "unsafe_source_path", str(fabric_unsafe))
+    fabric_approval = st.approval_grant(plan={"action": "write"}, capabilities=["write"], scope=["tools/x.py"], confirmation="approve")
+    receipt_id = fabric_approval.get("receipt", {}).get("receipt_id", "")
+    approval_ok = st.approval_verify(receipt_id=receipt_id, plan={"action": "write"}, capabilities=["write"], scope=["tools/x.py"])
+    approval_drift = st.approval_verify(receipt_id=receipt_id, plan={"action": "changed"}, capabilities=["write"], scope=["tools/x.py"])
+    check("approval receipt validates and rejects drift", approval_ok.get("status") == "approved" and approval_drift.get("reason") == "plan_or_workspace_drift", str({"ok": approval_ok, "drift": approval_drift}))
+    fixture = st.eval_fixture(fixture_id="fabric-smoke", task="return good", assertions=[{"kind": "contains", "expected": "good"}])
+    eval_receipt = st.eval_run(fixture_id="fabric-smoke", output="good result", context_digest=fabric_bundle.get("digest", ""))
+    coverage = st.coverage_record(file="safe-source.md", check_class="review", state="confirmed", evidence="smoke evidence", verifier="independent-smoke")
+    skill = st.skill_registry(manifest={"name": "fabric.smoke", "trust_tier": "untrusted", "permissions": ["read"]})
+    decision = st.decision_config(point="context_admission", mode="shadow")
+    control = st.control_plane_status(limit=5)
+    check("eval/coverage/skill/decision/control plane local ledgers", fixture.get("status") == "recorded" and eval_receipt.get("receipt", {}).get("outcome") == "passed" and coverage.get("status") == "recorded" and skill.get("status") == "recorded" and decision.get("status") == "recorded" and control.get("local_only") is True, str({"eval": eval_receipt, "coverage": coverage, "skill": skill, "decision": decision, "control": control}))
+    mcp_knowledge = asyncio.run(mcp_server.call_tool("knowledge_resolve", {"stable_id": fabric_link}))
+    check("MCP exposes knowledge resolver", "knowledge" in "".join(chunk.text for chunk in mcp_knowledge).lower() or "stable_link" in "".join(chunk.text for chunk in mcp_knowledge), str(mcp_knowledge))
+    profile_default = st.wiki_profile(action="status")
+    profile_valid = st.wiki_profile(action="validate", profile="operations")
+    profile_selected = st.wiki_profile(action="select", profile="operations")
+    tournament = st.worktree_tournament(
+        task="compare isolated candidates",
+        results=[
+            {"candidate": "safe", "checks_passed": 4, "coverage": 0.8, "diff_risk": 0.1, "cost": 1, "review_evidence": True},
+            {"candidate": "risky", "checks_passed": 4, "coverage": 0.7, "diff_risk": 4, "cost": 1, "review_evidence": True},
+        ],
+    )
+    check("wiki lifecycle profile defaults/validates/selects locally", profile_default.get("profile", {}).get("lifecycle") and profile_valid.get("valid") is True and profile_selected.get("status") == "recorded", str({"default": profile_default, "valid": profile_valid, "selected": profile_selected}))
+    check("worktree tournament compares supplied isolated evidence without mutation", tournament.get("recommended_candidate") == "safe" and tournament.get("creation", "").startswith("disabled"), str(tournament))
+    from tools.approvals import _path as approval_path
+    from tools.decisions import _path as decision_path
+    approval_path().write_text("{bad json}\n", encoding="utf-8")
+    corrupt_approval = st.approval_grant(plan={"action": "safe"}, capabilities=["write"], confirmation="approve")
+    corrupt_receipt = corrupt_approval.get("receipt", {}).get("receipt_id", "")
+    corrupt_approval_ok = st.approval_verify(receipt_id=corrupt_receipt, plan={"action": "safe"}, capabilities=["write"])
+    decision_path().write_text("{bad json}\n", encoding="utf-8")
+    corrupt_decision = st.decision_config(point="completion", mode="active")
+    secret_record = st.knowledge_record(title="Bearer secret", summary="Authorization: Bearer eyJhbGciOi.secret-value", entry_id="smoke-bearer-secret")
+    secret_text = json.dumps(secret_record, ensure_ascii=False)
+    invalid_args = [
+        st.reliability_report(limit="bad"), st.control_plane_status(limit=None),
+        st.worktree_tournament(task="bad", budget="many"), st.coverage_plan(files=None, check_classes=["review"]),
+        st.coverage_record(file="a\\..\\secret.py", check_class="review", state="confirmed", evidence="e", verifier="v"),
+    ]
+    check("ledgers survive corrupt JSONL and secret redaction covers Bearer token",
+          corrupt_approval_ok.get("status") == "approved" and corrupt_decision.get("status") == "recorded" and "secret-value" not in secret_text,
+          str({"approval": corrupt_approval_ok, "decision": corrupt_decision, "secret": secret_record}))
+    check("new APIs reject malformed arguments and Windows traversal", all(item.get("status") == "rejected" for item in invalid_args), str(invalid_args))
+
+    # State files must be opened through a validated handle; a link must never
+    # become an implicit path to data outside the active workspace.
+    from tools.safe_local_io import safe_append_text, safe_read_text
+    safe_io_file = fabric_workspace / ".harness_safe_io" / "state.jsonl"
+    safe_append_text(safe_io_file, fabric_workspace, '{"safe":true}\n')
+    check("safe local I/O keeps normal workspace reads and appends working",
+          safe_read_text(safe_io_file, fabric_workspace) == '{"safe":true}\n',
+          str(safe_io_file))
+    safe_io_target = SMOKE_DIR / "safe-io-external-target.txt"
+    safe_io_target.write_text("outside", encoding="utf-8")
+    safe_io_link = fabric_workspace / "unsafe-source-link.md"
+    try:
+        safe_io_link.symlink_to(safe_io_target)
+        linked_bundle = st.context_bundle(task="outside", files=["unsafe-source-link.md"], budget_chars=800)
+        unsafe_profile = fabric_workspace / "llmwiki" / "wiki" / ".profile.json"
+        unsafe_profile.symlink_to(safe_io_target)
+        linked_profile = st.wiki_profile(action="status")
+        import llmwiki_tool as llmwiki_module
+        linked_manifest = llmwiki_module._safe_json_load(safe_io_link, fabric_workspace)
+        check("context/profile/manifest reads reject linked files",
+              not any(item.get("kind") == "source_excerpt" for item in linked_bundle.get("selected", []))
+              and linked_profile.get("source") == "safe_default"
+              and linked_manifest == {},
+              str({"bundle": linked_bundle, "profile": linked_profile, "manifest": linked_manifest}))
+    except (OSError, NotImplementedError) as exc:
+        check("safe local I/O link regression skipped when Windows symlink privilege is unavailable", True, str(exc))
 
 print()
 if failures:

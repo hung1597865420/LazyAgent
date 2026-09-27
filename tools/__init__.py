@@ -6,6 +6,7 @@ tool.  This keeps hooks and smoke checks usable on minimal installations.
 """
 from __future__ import annotations
 
+import threading
 from importlib import import_module
 from typing import Any
 
@@ -73,6 +74,43 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "wiki_ingest": ("tools.wiki", "wiki_ingest"),
     "wiki_query": ("tools.wiki", "wiki_query"),
     "wiki_lint": ("tools.wiki", "wiki_lint"),
+    "wiki_manifest": ("tools.wiki", "wiki_manifest"),
+    "wiki_search": ("tools.wiki", "wiki_search"),
+    "wiki_resolve": ("tools.wiki", "wiki_resolve"),
+    "wiki_get_link": ("tools.wiki", "wiki_get_link"),
+    "wiki_chunk_markdown": ("tools.wiki", "wiki_chunk_markdown"),
+    "lesson_resolve": ("tools.core", "lesson_resolve"),
+    "knowledge_record": ("tools.knowledge", "knowledge_record"),
+    "knowledge_list": ("tools.knowledge", "knowledge_list"),
+    "knowledge_resolve": ("tools.knowledge", "knowledge_resolve"),
+    "knowledge_promote": ("tools.knowledge", "knowledge_promote"),
+    "knowledge_freshness": ("tools.knowledge", "knowledge_freshness"),
+    "knowledge_rebuild_index": ("tools.knowledge", "knowledge_rebuild_index"),
+    "context_bundle": ("tools.context_fabric", "context_bundle"),
+    "context_explain": ("tools.context_fabric", "context_explain"),
+    "context_feedback": ("tools.context_fabric", "context_feedback"),
+    "eval_fixture": ("tools.evals", "eval_fixture"),
+    "eval_run": ("tools.evals", "eval_run"),
+    "eval_compare": ("tools.evals", "eval_compare"),
+    "reliability_report": ("tools.evals", "reliability_report"),
+    "approval_plan": ("tools.approvals", "approval_plan"),
+    "approval_grant": ("tools.approvals", "approval_grant"),
+    "approval_verify": ("tools.approvals", "approval_verify"),
+    "approval_revoke": ("tools.approvals", "approval_revoke"),
+    "coverage_plan": ("tools.coverage", "coverage_plan"),
+    "coverage_record": ("tools.coverage", "coverage_record"),
+    "coverage_verify": ("tools.coverage", "coverage_verify"),
+    "worktree_tournament": ("tools.worktrees", "worktree_tournament"),
+    "skill_registry": ("tools.skills_registry", "skill_registry"),
+    "skill_audit": ("tools.skills_registry", "skill_audit"),
+    "skill_verify": ("tools.skills_registry", "skill_verify"),
+    "decision_status": ("tools.decisions", "decision_status"),
+    "decision_shadow_report": ("tools.decisions", "decision_shadow_report"),
+    "decision_config": ("tools.decisions", "decision_config"),
+    "decision_record": ("tools.decisions", "decision_record"),
+    "control_plane_status": ("tools.control_plane", "control_plane_status"),
+    "control_plane_api": ("tools.control_plane", "control_plane_api"),
+    "wiki_profile": ("tools.wiki_profiles", "wiki_profile"),
     "doc_sync": ("tools.wiki", "doc_sync"),
     "auto_tester": ("tools.testing", "auto_tester"),
     "benchmarker": ("tools.testing", "benchmarker"),
@@ -124,6 +162,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
 }
 
 __all__ = sorted(_EXPORTS)
+_IMPORT_LOCK = threading.RLock()
 
 
 def __getattr__(name: str) -> Any:
@@ -131,6 +170,9 @@ def __getattr__(name: str) -> Any:
         module_name, attr_name = _EXPORTS[name]
     except KeyError as exc:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
-    value = getattr(import_module(module_name), attr_name)
-    globals()[name] = value
-    return value
+    with _IMPORT_LOCK:
+        if name in globals():
+            return globals()[name]
+        value = getattr(import_module(module_name), attr_name)
+        globals()[name] = value
+        return value
