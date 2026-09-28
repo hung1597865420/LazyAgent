@@ -184,6 +184,12 @@ _NO_BACKGROUND_ON_CANCEL_TOOLS = {
     "approval_revoke",
     "coverage_record",
     "skill_registry",
+    "skill_lock",
+    "skill_eval_suite",
+    "skill_eval_run",
+    "task_packet_record",
+    "worktree_experiment",
+    "production_change_pack",
     "decision_config",
     "wiki_profile",
 }
@@ -461,16 +467,6 @@ for _name, _module in list(sys.modules.items()):
         _HOT_RELOAD_SIGNATURES[_name] = _module_signature(_path)
     except OSError:
         pass
-
-
-@app.list_resources()
-async def list_resources() -> list[types.Resource]:
-    return []
-
-
-@app.list_resource_templates()
-async def list_resource_templates() -> list[types.ResourceTemplate]:
-    return []
 
 
 def _cleanup_orphaned_worktrees() -> None:
@@ -1382,6 +1378,9 @@ async def list_tools() -> list[types.Tool]:
         types.Tool(name="context_bundle", description="Build an explainable static-first context bundle from knowledge and safe source excerpts.", inputSchema={"type":"object","properties":{"task":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"budget_chars":{"type":"integer"},"include_sources":{"type":"boolean"},"include_deprecated":{"type":"boolean"}},"required":["task"]}),
         types.Tool(name="context_explain", description="Explain included/excluded context items, reason, source, age and token cost.", inputSchema={"type":"object","properties":{"task":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"budget_chars":{"type":"integer"}},"required":["task"]}),
         types.Tool(name="context_feedback", description="Save local feedback for an explainable context bundle; does not silently alter routing.", inputSchema={"type":"object","properties":{"digest":{"type":"string"},"stable_link":{"type":"string"},"useful":{"type":"boolean"},"note":{"type":"string"}},"required":["digest"]}),
+        types.Tool(name="context_timeline", description="Return chronological local knowledge evidence as the timeline context layer.", inputSchema={"type":"object","properties":{"task":{"type":"string"},"stable_ids":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer"}}}),
+        types.Tool(name="context_compact", description="Losslessly split Unicode context into overlap-addressable chunks without an LLM call.", inputSchema={"type":"object","properties":{"content":{"type":"string"},"max_chunk_chars":{"type":"integer"},"overlap_chars":{"type":"integer"}},"required":["content"]}),
+        types.Tool(name="deterministic_route", description="Recommend bounded tools and context layers from local task evidence; abstains when evidence is weak.", inputSchema={"type":"object","properties":{"task":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"stage":{"type":"string"},"budget_chars":{"type":"integer"}}}),
         types.Tool(name="eval_fixture", description="Store a replayable local evaluation fixture.", inputSchema={"type":"object","properties":{"fixture_id":{"type":"string"},"task":{"type":"string"},"assertions":{"type":"array","items":{"type":"object"}},"metadata":{"type":"object"}},"required":["fixture_id","task","assertions"]}),
         types.Tool(name="eval_run", description="Score output against a fixture and append a replayable reliability receipt.", inputSchema={"type":"object","properties":{"fixture_id":{"type":"string"},"output":{},"context_digest":{"type":"string"},"model":{"type":"string"},"tool_versions":{"type":"object"},"cost":{"type":"number"},"latency_ms":{"type":"number"}},"required":["fixture_id","output"]}),
         types.Tool(name="eval_compare", description="Compare two evaluation receipts for correctness, cost and latency regression.", inputSchema={"type":"object","properties":{"fixture_id":{"type":"string"},"baseline_run_id":{"type":"string"},"candidate_run_id":{"type":"string"}},"required":["fixture_id","baseline_run_id","candidate_run_id"]}),
@@ -1394,9 +1393,20 @@ async def list_tools() -> list[types.Tool]:
         types.Tool(name="coverage_record", description="Append a coverage finding with evidence and independent verifier.", inputSchema={"type":"object","properties":{"file":{"type":"string"},"check_class":{"type":"string"},"state":{"type":"string","enum":["confirmed","needs_validation","rejected"]},"evidence":{"type":"string"},"verifier":{"type":"string"},"source_digest":{"type":"string"}},"required":["file","check_class","state","evidence","verifier"]}),
         types.Tool(name="coverage_verify", description="Report evidence-led coverage records.", inputSchema={"type":"object","properties":{"files":{"type":"array","items":{"type":"string"}}}}),
         types.Tool(name="worktree_tournament", description="Plan and compare isolated candidates. Creation/merge never occurs automatically.", inputSchema={"type":"object","properties":{"task":{"type":"string"},"candidates":{"type":"array","items":{"type":"string"}},"results":{"type":"array","items":{"type":"object"}},"enabled":{"type":"boolean"},"create":{"type":"boolean"},"budget":{"type":"integer"}},"required":["task"]}),
+        types.Tool(name="worktree_experiment", description="Plan or, with a matching approval receipt, create isolated detached worktrees; no commands or merge run automatically.", inputSchema={"type":"object","properties":{"task":{"type":"string"},"candidates":{"type":"array","items":{"type":"string"}},"commands":{"type":"array","items":{"type":"array","items":{"type":"string"}}},"approval_receipt":{"type":"string"},"execute":{"type":"boolean"}},"required":["task"]}),
+        types.Tool(name="production_change_pack", description="Preview or verify an approval-gated production change pack. This tool never deploys or changes external accounts.", inputSchema={"type":"object","properties":{"plan":{"type":"object"},"capabilities":{"type":"array","items":{"type":"string"}},"scope":{"type":"array","items":{"type":"string"}},"action":{"type":"string","enum":["preview","verify"]},"approval_receipt":{"type":"string"}},"required":["plan"]}),
         types.Tool(name="skill_registry", description="Register/list local skill manifests; never installs or changes global configuration.", inputSchema={"type":"object","properties":{"name":{"type":"string"},"manifest":{"type":"object"}}}),
         types.Tool(name="skill_audit", description="Audit a skill manifest for prompt-control and permission risks without installing it.", inputSchema={"type":"object","properties":{"manifest":{"type":"object"}}}),
         types.Tool(name="skill_verify", description="Verify skill trust tier and explicit-permission requirements.", inputSchema={"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}),
+        types.Tool(name="skill_lock", description="Preview, append, or verify a workspace-local skill lockfile; never downloads or installs a skill.", inputSchema={"type":"object","properties":{"action":{"type":"string","enum":["status","preview","write","verify"]}}}),
+        types.Tool(name="skill_update_plan", description="Compare candidate skill manifests to the local registry without download, install, enablement, or global-config changes.", inputSchema={"type":"object","properties":{"manifests":{"type":"array","items":{"type":"object"}}}}),
+        types.Tool(name="skill_eval_suite", description="Store golden/negative skill behavior cases with expected tools and a tool-call budget.", inputSchema={"type":"object","properties":{"skill_name":{"type":"string"},"cases":{"type":"array","items":{"type":"object"}},"max_tool_calls":{"type":"integer"}},"required":["skill_name","cases"]}),
+        types.Tool(name="skill_eval_run", description="Evaluate a supplied skill trace against a suite; never invokes the skill.", inputSchema={"type":"object","properties":{"suite_id":{"type":"string"},"observed_tools":{"type":"array","items":{"type":"string"}},"output":{},"cost":{"type":"number"}},"required":["suite_id","observed_tools"]}),
+        types.Tool(name="task_packet", description="Create a portable task/context/provenance packet without executing actions.", inputSchema={"type":"object","properties":{"task":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"checks":{"type":"array","items":{"type":"string"}},"context_budget":{"type":"integer"}},"required":["task"]}),
+        types.Tool(name="task_packet_record", description="Append a local execution receipt for a task packet; does not execute task actions.", inputSchema={"type":"object","properties":{"packet":{"type":"object"},"results":{"type":"array","items":{"type":"object"}},"outcome":{"type":"string"}},"required":["packet"]}),
+        types.Tool(name="task_packet_list", description="List recent local task packet receipts.", inputSchema={"type":"object","properties":{"limit":{"type":"integer"}}}),
+        types.Tool(name="evidence_graph", description="Rebuild an evidence graph from local knowledge records, labeling explicit and inferred edges.", inputSchema={"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"}}}),
+        types.Tool(name="evidence_path", description="Find an explainable local evidence path between stable document IDs.", inputSchema={"type":"object","properties":{"source":{"type":"string"},"target":{"type":"string"},"query":{"type":"string"},"max_hops":{"type":"integer"}},"required":["source","target"]}),
         types.Tool(name="decision_status", description="Show bounded decision points and their off/shadow/active modes.", inputSchema={"type":"object","properties":{}}),
         types.Tool(name="decision_shadow_report", description="Show observed shadow decisions; shadow mode never changes behavior.", inputSchema={"type":"object","properties":{"point":{"type":"string"}}}),
         types.Tool(name="decision_config", description="Configure a bounded local decision point.", inputSchema={"type":"object","properties":{"point":{"type":"string"},"mode":{"type":"string","enum":["off","shadow","active"]}},"required":["point"]}),
@@ -3777,6 +3787,12 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
             return _json_response(st.context_explain(**args))
         if name == "context_feedback":
             return _json_response(st.context_feedback(**args))
+        if name == "context_timeline":
+            return _json_response(st.context_timeline(**args))
+        if name == "context_compact":
+            return _json_response(st.context_compact(**args))
+        if name == "deterministic_route":
+            return _json_response(st.deterministic_route(**args))
         if name == "eval_fixture":
             return _json_response(st.eval_fixture(**args))
         if name == "eval_run":
@@ -3801,12 +3817,34 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
             return _json_response(st.coverage_verify(**args))
         if name == "worktree_tournament":
             return _json_response(st.worktree_tournament(**args))
+        if name == "worktree_experiment":
+            return _json_response(st.worktree_experiment(**args))
+        if name == "production_change_pack":
+            return _json_response(st.production_change_pack(**args))
         if name == "skill_registry":
             return _json_response(st.skill_registry(**args))
         if name == "skill_audit":
             return _json_response(st.skill_audit(**args))
         if name == "skill_verify":
             return _json_response(st.skill_verify(args["name"]))
+        if name == "skill_lock":
+            return _json_response(st.skill_lock(**args))
+        if name == "skill_update_plan":
+            return _json_response(st.skill_update_plan(**args))
+        if name == "skill_eval_suite":
+            return _json_response(st.skill_eval_suite(**args))
+        if name == "skill_eval_run":
+            return _json_response(st.skill_eval_run(**args))
+        if name == "task_packet":
+            return _json_response(st.task_packet(**args))
+        if name == "task_packet_record":
+            return _json_response(st.task_packet_record(**args))
+        if name == "task_packet_list":
+            return _json_response(st.task_packet_list(**args))
+        if name == "evidence_graph":
+            return _json_response(st.evidence_graph(**args))
+        if name == "evidence_path":
+            return _json_response(st.evidence_path(**args))
         if name == "decision_status":
             return _json_response(st.decision_status())
         if name == "decision_shadow_report":

@@ -893,6 +893,8 @@ async def _auto_trigger_inner(
     task_context = "\n\n".join(x for x in [task_with_goal or "", f"Prior lessons:\n{prior_lessons}" if prior_lessons else ""] if x).strip()
     integration_routes = integration_router(task=task_with_goal or task, changed_files=files, diff=diff)
     workflow_routes = workflow_router(task=task_with_goal or task, changed_files=files, diff=diff)
+    from .routing import deterministic_route
+    routing = deterministic_route(task=task_with_goal or task or "", files=files, stage=stage)
     scope = scope_contract(task=task_with_goal or task, changed_files=files, phase=f"auto_trigger:{stage}")
     empty_evidence = evidence_contract(results=[], selected_tools=[], task=task)
     empty_anti_loop = anti_loop_guard(recent_events=[], selected_tools=[], failed_tools=[], batch_id=batch_id, task=task)
@@ -912,6 +914,7 @@ async def _auto_trigger_inner(
             "prior_lessons": prior_lessons,
             "integration_routes": integration_routes,
             "workflow_routes": workflow_routes,
+            "deterministic_route": routing,
             "scope_contract": scope,
             "evidence_contract": empty_evidence,
             "anti_loop_guard": empty_anti_loop,
@@ -951,6 +954,7 @@ async def _auto_trigger_inner(
             "prior_lessons": prior_lessons,
             "integration_routes": integration_routes,
             "workflow_routes": workflow_routes,
+            "deterministic_route": routing,
             "scope_contract": scope,
             "evidence_contract": empty_evidence,
             "anti_loop_guard": empty_anti_loop,
@@ -1090,6 +1094,7 @@ async def _auto_trigger_inner(
             "prior_lessons": prior_lessons,
             "integration_routes": integration_routes,
             "workflow_routes": workflow_routes,
+            "deterministic_route": routing,
             "scope_contract": scope,
             "evidence_contract": empty_evidence,
             "anti_loop_guard": empty_anti_loop,
@@ -1324,6 +1329,18 @@ async def _auto_trigger_inner(
             )
         except Exception as exc:
             decision_capture = {"status": "fallback", "error": type(exc).__name__}
+        try:
+            from .task_packets import task_packet, task_packet_record
+            packet = task_packet(task=task or "post-edit verification", files=files, checks=selected)
+            packet_capture = task_packet_record(
+                packet=packet,
+                results=[{"tool": item.get("tool"), "ok": bool(item.get("ok", False))} for item in results[:80]],
+                outcome="blocked" if blockers else "completed",
+            )
+        except Exception as exc:
+            packet_capture = {"status": "fallback", "error": type(exc).__name__}
+    else:
+        packet_capture = {"status": "skipped", "reason": "task packet receipts are post-edit only"}
     status = "degraded" if skipped_tools or pending else "completed"
     guidance = "OK to continue; inspect warnings only if relevant."
     if blockers:
@@ -1355,6 +1372,7 @@ async def _auto_trigger_inner(
         "prior_lessons": compact_prior_lessons,
         "integration_routes": compact_integration_routes,
         "workflow_routes": compact_workflow_routes,
+        "deterministic_route": routing,
         "scope_contract": compact_scope,
         "evidence_contract": compact_evidence,
         "anti_loop_guard": compact_anti_loop,
@@ -1364,6 +1382,7 @@ async def _auto_trigger_inner(
         "coverage_capture": _compact_auto_payload(coverage_capture, max_string=500, max_list=5),
         "reliability_capture": _compact_auto_payload(reliability_capture, max_string=500, max_list=5),
         "decision_capture": _compact_auto_payload(decision_capture, max_string=500, max_list=5),
+        "task_packet_capture": _compact_auto_payload(packet_capture, max_string=500, max_list=5),
         "orchestrator": compact_orchestrator,
         "warnings": _compact_auto_payload(warnings, max_string=400, max_list=10),
     }

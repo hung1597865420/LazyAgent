@@ -68,7 +68,15 @@ Fill `.env` with your OpenAI-compatible 9Router endpoint/key before using LLM-ba
 
 ## 1. Tổng Quan Kiến Trúc & Phân Vai Agent
 
-LazyAgent/Agent Harness được xây dựng để làm "hội đồng cố vấn" hỗ trợ cho AI coder chính (**Claude Code**, **Gemini** trên Antigravity IDE). Runtime hiện đăng ký **146 MCP tools**: lifecycle/preflight routing, cross-session coordination, MCP stale process janitor, core LLM tools, goal autopilot, lesson memory, Knowledge Fabric, CRG-lite graph review, ECC-inspired ops doctors, BA/market research gates, Hallmark/Spec Kit/UI/workflow bridges, OfficeCLI bridge, scope/evidence/anti-loop/response quality contracts, scope-creep guard, llmwiki stable manifest/search, một compatibility shim cho quota cũ, và static/static-first analyzers; Auto-Pilot có thể tự gọi scanner/reviewer phù hợp sau edit.
+LazyAgent/Agent Harness được xây dựng để làm "hội đồng cố vấn" hỗ trợ cho AI coder chính (**Claude Code**, **Gemini** trên Antigravity IDE). Runtime đăng ký lifecycle/preflight routing, cross-session coordination, MCP stale process janitor, core LLM tools, goal autopilot, lesson memory, Knowledge Fabric, graph review, ECC-inspired ops doctors, BA/market research gates, Hallmark/Spec Kit/UI/workflow bridges, OfficeCLI bridge, scope/evidence/anti-loop/response quality contracts, scope-creep guard, llmwiki stable manifest/search, và static/static-first analyzers; Auto-Pilot có thể tự gọi scanner/reviewer phù hợp sau edit.
+
+### Durable Autonomy Fabric
+
+- `deterministic_route` chọn context/check theo evidence local và có thể **abstain** khi task quá mơ hồ; không gọi LLM, không tự bypass approval.
+- Context có ba lớp `search -> timeline -> detail`; `context_compact` chia Unicode text lossless, có overlap và hash để reconstruct/verify.
+- Skills có registry, append-only lockfile, update preview (không download/cài), golden/negative eval suites và tool-call budget regression gate.
+- Mỗi batch edit tự lưu task packet gồm scope, context digest, commit/branch/dirty provenance, check receipt và rollback note; `evidence_graph`/`evidence_path` giải thích quan hệ explicit vs inferred.
+- Isolated worktree experiment và production change pack tự tạo **plan/preview**, nhưng create/process/deploy/account/merge luôn cần approval receipt khớp; các tool này không tự merge hay deploy.
 
 ```
         Claude Code / Gemini (AI coder chính)
@@ -542,7 +550,7 @@ Security/config scan là static-first: test fixtures hoặc regex denylist phả
 
 CI public-readiness nằm ở `.github/workflows/harness-smoke.yml`: Windows/Python 3.11, `permissions: contents: read`, checkout tắt `persist-credentials`, pip cache, install requirements, `compileall`, list MCP tools, `harness_doctor`, `env_parity_checker`, và `secret_scanner` trên nhóm source quan trọng. CI này cố ý không chạy full `smoke_test.py` vì full smoke là regression suite dài, dễ làm máy/runner chậm; dùng targeted smoke để bắt vỡ install cơ bản trước. `ci_pipeline_validator` tự normalize Windows path separator nên no-arg scan vẫn detect `.github/workflows/*.yml`.
 
-### 2.6. Danh mục đủ 117 MCP tools và cần chuẩn bị gì
+### 2.6. Danh mục đủ 160 MCP tools và cần chuẩn bị gì
 
 | Nhóm | Tools | Phụ thuộc chính | Khi dùng |
 |---|---|---|---|
@@ -590,7 +598,7 @@ python test_goal.py
 python smoke_test.py
 ```
 
-Kết quả: tất cả pass. `smoke_test.py` xác nhận MCP registry có 108 tools, `goal_autopilot status`, `goal_supervisor`, `goal_runner` dry-run, cross-session coordinator, MCP stale process janitor, ops tools, distilled integration/workflow/UI bridges, OfficeCLI/scope guard bridges, quota compatibility shim, 5 gap tools mới, và các nhánh `prod_readiness_gate`:
+Kết quả: tất cả pass. `smoke_test.py` xác nhận MCP registry có 160 tools, `goal_autopilot status`, `goal_supervisor`, `goal_runner` dry-run, cross-session coordinator, MCP stale process janitor, ops tools, distilled integration/workflow/UI bridges, OfficeCLI/scope guard bridges, quota compatibility shim, 5 gap tools mới, và các nhánh `prod_readiness_gate`:
 
 - docs-only safe path trả verdict hợp lệ, không cần 9Router.
 - invalid `mode` trả error.
@@ -834,7 +842,7 @@ Agent Harness có 3 lớp tách biệt:
 
 | Lớp | Mục đích | File/cấu hình |
 |---|---|---|
-| MCP server | Cho agent chính gọi được 108 tools | `mcp_server.py` qua MCP config |
+| MCP server | Cho agent chính gọi được 160 tools | `mcp_server.py` qua MCP config |
 | Memory/rules | Dạy agent chính khi nào phải gọi tool | `CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, `.cursor/rules`, ... |
 | Knowledge wiki | Kiến thức domain dùng chung khi tool chạy | `~/.claude/llmwiki/` + `<project>/llmwiki/` |
 
@@ -876,11 +884,11 @@ command = "python"
 args = [ "C:/path/to/harness/mcp_server.py" ]
 ```
 
-Cursor/Windsurf/generic MCP clients dùng cùng server command/path ở trên. Nếu một agent chính không hỗ trợ MCP thì không gọi trực tiếp được 108 tools; cần wrapper/bridge riêng.
+Cursor/Windsurf/generic MCP clients dùng cùng server command/path ở trên. Nếu một agent chính không hỗ trợ MCP thì không gọi trực tiếp được 160 tools; cần wrapper/bridge riêng.
 
 #### Memory/rules tối thiểu cho agent khác
 
-Không cần copy schema của 108 tools vào rules file. Tool schema nằm trong `mcp_server.py -> list_tools()`. Rules chỉ cần policy gọi tool:
+Không cần copy schema của 160 tools vào rules file. Tool schema nằm trong `mcp_server.py -> list_tools()`. Rules chỉ cần policy gọi tool:
 
 ```md
 # Agent Harness Usage
@@ -959,7 +967,7 @@ Rules file chỉ có tác dụng nếu agent chính thật sự nạp nó vào c
 
 #### Agent không hỗ trợ MCP thì dùng bridge/wrapper
 
-Nếu agent chính không support MCP, nó không thể gọi trực tiếp 108 tools. Có 3 hướng:
+Nếu agent chính không support MCP, nó không thể gọi trực tiếp 160 tools. Có 3 hướng:
 
 | Hướng | Khi dùng | Cách làm |
 |---|---|---|
@@ -2310,7 +2318,7 @@ Các tool được khai báo trong Claude/Codex/Gemini thông qua `merge_setting
 
 #### Tổng quan phân vai
 
-Hệ thống có **117 MCP tools**: lifecycle routing (`tool_lifecycle`, `preflight_trigger`), 10 tool cross-session coordination (`session_heartbeat`, `claim_files`, `conflict_check`, v.v.), MCP stale process janitor (`mcp_process_janitor`), goal autopilot, goal supervisor, direct `goal_runner`, ops/self-check layer, CRG-lite `graph_minimal_context`/`review_context_graph`/`graph_health`, ECC-inspired `install_manifest`/`adapter_parity_doctor`/`mcp_inventory`/`context_budget`, deprecated `router_quota_status` compatibility shim, `prod_readiness_gate`, lesson curator, llmwiki manifest/stable-link/search tools, distilled `integration_router`, `workflow_router`, MCP BA gates (`ba_discovery`, `market_research_advisor`), `bug_repro_guard`, `ui_skill_router`, `hallmark_bridge`, `speckit_bridge`, `scope_contract`, `evidence_contract`, `anti_loop_guard`, `response_quality_gate`, `scope_creep_detector`, optional `office_bridge`, 7 tool gọi LLM, static/static-first analyzers, và `auto_trigger` để fan-out hậu kiểm sau edit. Mặc định Auto-Pilot chạy static-first với `HARNESS_STATIC_LLM=0` và `HARNESS_AUTO_LLM=0`; scanner vẫn trả kết quả tĩnh, còn 9Router enrichment là opt-in.
+Hệ thống có **160 MCP tools**: lifecycle routing (`tool_lifecycle`, `preflight_trigger`), 10 tool cross-session coordination (`session_heartbeat`, `claim_files`, `conflict_check`, v.v.), MCP stale process janitor (`mcp_process_janitor`), goal autopilot, goal supervisor, direct `goal_runner`, ops/self-check layer, CRG-lite `graph_minimal_context`/`review_context_graph`/`graph_health`, ECC-inspired `install_manifest`/`adapter_parity_doctor`/`mcp_inventory`/`context_budget`, deprecated `router_quota_status` compatibility shim, `prod_readiness_gate`, lesson curator, llmwiki manifest/stable-link/search tools, distilled `integration_router`, `workflow_router`, MCP BA gates (`ba_discovery`, `market_research_advisor`), `bug_repro_guard`, `ui_skill_router`, `hallmark_bridge`, `speckit_bridge`, `scope_contract`, `evidence_contract`, `anti_loop_guard`, `response_quality_gate`, `scope_creep_detector`, optional `office_bridge`, 7 tool gọi LLM, static/static-first analyzers, và `auto_trigger` để fan-out hậu kiểm sau edit. Mặc định Auto-Pilot chạy static-first với `HARNESS_STATIC_LLM=0` và `HARNESS_AUTO_LLM=0`; scanner vẫn trả kết quả tĩnh, còn 9Router enrichment là opt-in.
 
 #### Tool Lifecycle
 
@@ -2576,14 +2584,7 @@ Nhờ vậy nếu check fail, agent có thể truy ngược “lỗi này nhiề
 - `prod_readiness_gate`: final/prod check sinh policy, rollback manifest, handoff packet.
 - `policy_profile`, `harness_doctor`, `run_ledger`: expose orchestrator state để agent đọc lại.
 
-MCP server expose resources/templates no-op:
-
-```python
-@app.list_resources() -> []
-@app.list_resource_templates() -> []
-```
-
-Lý do: một số Codex client mới query `resources/list` và `resources/templates/list` trong handshake dù harness chỉ dùng tools. Trả list rỗng đúng protocol sẽ tránh lỗi `-32601 Method not found` làm app-server crash.
+Harness chỉ expose MCP tools. Resource/template discovery không cần cho workflow hiện tại và không được đăng ký, tránh phụ thuộc API FastMCP đã thay đổi giữa các bản.
 
 `visual_reviewer` cần cả package Python `playwright` lẫn browser binary Chromium. Installer chạy thêm:
 
@@ -2595,7 +2596,7 @@ Nếu thiếu, tool vẫn fallback static analysis nhưng warning sẽ chỉ rõ
 
 #### Smoke test hiện tại
 
-`smoke_test.py` kiểm 117 MCP tools, resources/templates handshake, lifecycle/preflight routing, scope/evidence/anti-loop/response-quality contracts, BA discovery/research gates cho prompt mơ hồ-vs-đã-rõ, cross-session coordinator heartbeat/claim/conflict/final strictness và repo A/B isolation, MCP stale process janitor dry-run/planner, lazy rules auto-merge stamp/idempotency, MCP hot-reload module theo mtime/content hash, sandbox Windows + `returncode`, runtime workspace cho `_run_cmd_safe`, panel cache/FinOps path isolation, lesson memory auto-inject, lesson curator + Cangjie-style quality gate, global procedure lesson cross-project, llmwiki stable manifest/search/resolve fallback, CRG-lite graph review tools, edit batch attribution (`batch_id`, `diff_hash`, `failed_tools`), internal orchestrator tự chạy trong `auto_trigger` và `prod_readiness_gate`, auto_trigger max tự bound check để tránh MCP timeout, benchmark subprocess, Unicode-safe fix/debug output, Auto-Pilot trigger, Direct goal runner dry-run, ops tools, quota compatibility shim, distilled integration/workflow/UI router bridges, OfficeCLI bridge, scope-creep guard, Production readiness gate (`mode`, `since_commit`, `ask_user`, `fix_required`), 5 gap tools mới ở `mode=safe`, Auto-Watch global registry detect/ignore/lock/log-redaction, ask_codebase JSON unwrap + fallback citation/context_pack/model_attempts, 5 unsafe tools chạy trong workspace cô lập (`wiki_ingest`, `doc_sync`, `auto_tester`, `security_autofix`, `mutation_tester`), `api_contract_tester` static fallback không trả code rỗng khi LLM timeout, timeout/fallback rõ cho `dependency_upgrader`, quality parser, goal supervisor enum, devops/security scanners, swarm state machine, và các tool quality. Scratch file chạy trong `.harness_smoke/` và tự cleanup; `doc_sync` chạy trên workspace tạm nên không append README thật.
+`smoke_test.py` kiểm 160 MCP tools, lifecycle/preflight routing, scope/evidence/anti-loop/response-quality contracts, BA discovery/research gates cho prompt mơ hồ-vs-đã-rõ, cross-session coordinator heartbeat/claim/conflict/final strictness và repo A/B isolation, MCP stale process janitor dry-run/planner, lazy rules auto-merge stamp/idempotency, MCP hot-reload module theo mtime/content hash, sandbox Windows + `returncode`, runtime workspace cho `_run_cmd_safe`, panel cache/FinOps path isolation, lesson memory auto-inject, lesson curator + Cangjie-style quality gate, global procedure lesson cross-project, llmwiki stable manifest/search/resolve fallback, CRG-lite graph review tools, edit batch attribution (`batch_id`, `diff_hash`, `failed_tools`), internal orchestrator tự chạy trong `auto_trigger` và `prod_readiness_gate`, auto_trigger max tự bound check để tránh MCP timeout, benchmark subprocess, Unicode-safe fix/debug output, Auto-Pilot trigger, Direct goal runner dry-run, ops tools, quota compatibility shim, distilled integration/workflow/UI router bridges, OfficeCLI bridge, scope-creep guard, Production readiness gate (`mode`, `since_commit`, `ask_user`, `fix_required`), 5 gap tools mới ở `mode=safe`, Auto-Watch global registry detect/ignore/lock/log-redaction, ask_codebase JSON unwrap + fallback citation/context_pack/model_attempts, 5 unsafe tools chạy trong workspace cô lập (`wiki_ingest`, `doc_sync`, `auto_tester`, `security_autofix`, `mutation_tester`), `api_contract_tester` static fallback không trả code rỗng khi LLM timeout, timeout/fallback rõ cho `dependency_upgrader`, quality parser, goal supervisor enum, devops/security scanners, swarm state machine, và các tool quality. Scratch file chạy trong `.harness_smoke/` và tự cleanup; `doc_sync` chạy trên workspace tạm nên không append README thật.
 
 Kết quả mong muốn:
 

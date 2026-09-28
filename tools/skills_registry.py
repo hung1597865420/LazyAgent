@@ -24,6 +24,13 @@ def _path() -> Path:
     return base / "registry.jsonl"
 
 
+def _lock_path() -> Path:
+    root = Path(get_active_workspace_override() or WORKSPACE_ROOT).resolve()
+    base = root / ".harness_skills"
+    ensure_safe_directory(root, base, create=True)
+    return base / "lock.jsonl"
+
+
 def _rows() -> list[dict[str, Any]]:
     try:
         rows = []
@@ -118,3 +125,64 @@ def skill_discover(*, limit: int = 50) -> dict[str, Any]:
     except OSError:
         return {"status": "fallback", "error": "skill_discovery_unavailable", "skills": []}
     return {"status": "completed", "skills": found, "action": "discovered_only_no_install"}
+
+
+def _latest() -> dict[str, dict[str, Any]]:
+    return {str(row.get("name")): row for row in _rows() if row.get("name")}
+
+
+def skill_lock(*, action: str = "status") -> dict[str, Any]:
+    """Preview, write, or verify a local skill supply-chain lockfile.
+
+    The lock only describes registered manifests. It never downloads, installs,
+    enables, or changes a client/global configuration.
+    """
+    action = str(action or "status").lower()
+    if action not in {"status", "preview", "write", "verify"}:
+        return {"status": "rejected", "error": "invalid_lock_action"}
+    entries = [
+        {key: row.get(key) for key in ("name", "version", "hash", "trust_tier", "permissions", "source", "enabled")}
+        for _name, row in sorted(_latest().items())
+    ]
+    payload = {"schema": "skill_lock.v1", "generated_at": time.time(), "skills": entries}
+    digest = hashlib.sha256(json.dumps(entries, sort_keys=True, default=str).encode()).hexdigest()
+    path = _lock_path()
+    if action in {"status", "preview"}:
+        current: dict[str, Any] = {}
+        try:
+            current = json.loads(safe_read_text(path, path.parent.parent).splitlines()[-1])
+        except (OSError, IndexError, json.JSONDecodeError):
+            pass
+        return {"status": "completed", "action": action, "lock_path": str(path), "lock": current, "candidate": payload, "digest": digest, "install_action": "not_performed"}
+    if action == "write":
+        try:
+            # Append-only records retain a rollback/audit trail without unsafe replacement.
+            safe_append_text(path, path.parent.parent, json.dumps({**payload, "digest": digest}, ensure_ascii=False, sort_keys=True) + "\n")
+        except OSError:
+            return {"status": "fallback", "error": "skill_lock_write_failed", "install_action": "not_performed"}
+        return {"status": "recorded", "action": action, "lock_path": str(path), "digest": digest, "skills": entries, "install_action": "not_performed"}
+    try:
+        current = json.loads(safe_read_text(path, path.parent.parent).splitlines()[-1])
+    except (OSError, IndexError, json.JSONDecodeError):
+        return {"status": "not_found", "error": "skill_lock_not_found"}
+    locked = current.get("skills") if isinstance(current, dict) else None
+    locked_digest = str(current.get("digest") or "") if isinstance(current, dict) else ""
+    return {"status": "completed", "valid": locked == entries and locked_digest == digest, "expected_digest": digest, "actual_digest": locked_digest, "drift": locked != entries or locked_digest != digest, "install_action": "not_performed"}
+
+
+def skill_update_plan(*, manifests: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Compare candidate manifests to the registry; never installs updates."""
+    candidates = manifests or []
+    if not isinstance(candidates, list) or not all(isinstance(item, dict) for item in candidates):
+        return {"status": "rejected", "error": "manifests_must_be_object_list"}
+    latest = _latest()
+    changes = []
+    for candidate in candidates[:100]:
+        name = str(candidate.get("name") or "").strip()
+        if not name:
+            return {"status": "rejected", "error": "candidate_name_required"}
+        current = latest.get(name)
+        candidate_hash = hashlib.sha256(json.dumps(candidate, sort_keys=True, default=str).encode()).hexdigest()
+        elevated = sorted(set(candidate.get("permissions") or []) - set((current or {}).get("permissions") or []))
+        changes.append({"name": name, "state": "new" if not current else ("unchanged" if current.get("hash") == candidate_hash else "changed"), "current_version": (current or {}).get("version"), "candidate_version": candidate.get("version", "0"), "new_permissions": elevated, "requires_explicit_install": bool(elevated) or not current})
+    return {"status": "completed", "changes": changes, "action": "preview_only_no_download_install_or_enable", "rollback": "retain the current lock and registry manifest"}

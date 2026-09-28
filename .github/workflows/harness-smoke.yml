@@ -38,6 +38,7 @@ jobs:
           $env:HARNESS_AUTO_LLM = "0"
           $env:HARNESS_STATIC_LLM = "0"
           $env:PYTHONIOENCODING = "utf-8"
+          Copy-Item .env.example .env
           @'
           import asyncio
           import mcp_server

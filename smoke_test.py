@@ -749,10 +749,10 @@ expected = {"auto_trigger", "preflight_trigger", "tool_lifecycle", "prod_readine
             "mutation_tester", "data_flow_taint_analyzer", "performance_regression_detector"}
 expected.update({
     "knowledge_record", "knowledge_list", "knowledge_resolve", "knowledge_promote", "knowledge_freshness",
-    "context_bundle", "context_explain", "context_feedback", "eval_fixture", "eval_run", "eval_compare",
+    "context_bundle", "context_explain", "context_feedback", "context_timeline", "context_compact", "deterministic_route", "eval_fixture", "eval_run", "eval_compare",
     "reliability_report", "approval_plan", "approval_grant", "approval_verify", "approval_revoke",
-    "coverage_plan", "coverage_record", "coverage_verify", "worktree_tournament", "skill_registry",
-    "skill_audit", "skill_verify", "decision_status", "decision_shadow_report", "decision_config",
+    "coverage_plan", "coverage_record", "coverage_verify", "worktree_tournament", "worktree_experiment", "production_change_pack", "skill_registry", "skill_lock", "skill_update_plan",
+    "skill_audit", "skill_verify", "skill_eval_suite", "skill_eval_run", "task_packet", "task_packet_record", "task_packet_list", "evidence_graph", "evidence_path", "decision_status", "decision_shadow_report", "decision_config",
     "control_plane_status",
     "control_plane_api",
     "wiki_profile",
@@ -2056,10 +2056,6 @@ check("tools.quota legacy import deprecated shim",
       and legacy_quota_stub.get("removed") is True
       and legacy_quota_stub.get("router_queried") is False,
       str(legacy_quota_stub))
-resources = asyncio.run(mcp_server.list_resources())
-resource_templates = asyncio.run(mcp_server.list_resource_templates())
-check("MCP resources/templates trả list rỗng", resources == [] and resource_templates == [],
-      f"resources={resources}, templates={resource_templates}")
 office_status = asyncio.run(mcp_server.call_tool("office_bridge", {"action": "status"}))
 office_status_json = json.loads(office_status[0].text)
 check("office_bridge status optional không auto-install",
@@ -8042,6 +8038,66 @@ with workspace_scope(fabric_workspace):
     )
     check("wiki lifecycle profile defaults/validates/selects locally", profile_default.get("profile", {}).get("lifecycle") and profile_valid.get("valid") is True and profile_selected.get("status") == "recorded", str({"default": profile_default, "valid": profile_valid, "selected": profile_selected}))
     check("worktree tournament compares supplied isolated evidence without mutation", tournament.get("recommended_candidate") == "safe" and tournament.get("creation", "").startswith("disabled"), str(tournament))
+    # 49. Durable autonomy phases: route/context, skills/evals, packets/graph,
+    # and approval-gated execution.  Keep this entirely local and non-deploying.
+    abstained_route = st.deterministic_route()
+    routed = st.deterministic_route(task="refactor auth UI", files=["safe-source.md", "component.tsx"])
+    compact = st.context_compact(content=("xin chao 😀\n" * 500), max_chunk_chars=700, overlap_chars=120)
+    timeline = st.context_timeline(task="harness", limit=20)
+    check("deterministic router abstains and context compaction is Unicode-lossless",
+          abstained_route.get("status") == "abstained" and routed.get("llm_required") is False
+          and "a11y_auditor" in routed.get("recommended_tools", []) and compact.get("lossless") is True
+          and all(item.get("sha256") for item in compact.get("chunks", [])) and timeline.get("status") == "completed",
+          str({"abstained": abstained_route, "routed": routed, "compact": compact, "timeline": timeline}))
+    lock_written = st.skill_lock(action="write")
+    lock_verified = st.skill_lock(action="verify")
+    update_preview = st.skill_update_plan(manifests=[{"name": "fabric.smoke", "version": "9", "permissions": ["read", "network"]}])
+    skill_suite = st.skill_eval_suite(
+        skill_name="fabric.smoke",
+        cases=[{"prompt": "use local context", "expected_tools": ["context_bundle"], "forbidden_tools": ["deploy"]}],
+        max_tool_calls=2,
+    )
+    skill_run = st.skill_eval_run(suite_id=skill_suite.get("suite", {}).get("suite_id", ""), observed_tools=["context_bundle"], output="safe")
+    skill_bad_run = st.skill_eval_run(suite_id=skill_suite.get("suite", {}).get("suite_id", ""), observed_tools=["context_bundle", "deploy", "extra"], output="unsafe")
+    check("skill lock/update preview and golden-negative eval gate are governed",
+          lock_written.get("status") == "recorded" and lock_verified.get("valid") is True
+          and update_preview.get("changes", [{}])[0].get("requires_explicit_install") is True
+          and skill_run.get("regression_gate") == "passed" and skill_bad_run.get("regression_gate") == "blocked",
+          str({"lock": lock_verified, "update": update_preview, "good": skill_run, "bad": skill_bad_run}))
+    evidence_target = st.knowledge_record(title="Evidence target", entry_id="evidence-target")
+    evidence_source = st.knowledge_record(title="Evidence source", entry_id="evidence-source", relations=[{"target": evidence_target.get("record", {}).get("stable_link"), "kind": "supports"}])
+    packet = st.task_packet(task="verify local source", files=["safe-source.md", "../outside.md"], checks=["smoke"])
+    packet_receipt = st.task_packet_record(packet=packet, results=[{"tool": "smoke", "ok": True}])
+    packet_history = st.task_packet_list(limit=10)
+    graph = st.evidence_graph(query="Evidence", limit=50)
+    graph_path = st.evidence_path(source=evidence_source.get("record", {}).get("stable_link", ""), target=evidence_target.get("record", {}).get("stable_link", ""))
+    check("task packets preserve bounded scope and evidence paths explain explicit links",
+          packet.get("status") == "completed" and "../outside.md" not in packet.get("scope", {}).get("files", [])
+          and packet_receipt.get("status") == "recorded" and packet_history.get("receipts")
+          and graph.get("explicit_edges", 0) >= 1 and graph_path.get("status") == "completed" and graph_path.get("hops") == 1,
+          str({"packet": packet, "receipt": packet_receipt, "graph": graph, "path": graph_path}))
+    experiment_plan = st.worktree_experiment(task="isolated smoke", candidates=["baseline"], commands=[["python", "-c", "print(1)"]])
+    experiment_denied = st.worktree_experiment(task="isolated smoke", execute=True)
+    prod_preview = st.production_change_pack(plan={"change": "smoke release"}, capabilities=["deploy"], scope=["release"], action="preview")
+    prod_denied = st.production_change_pack(plan={"change": "smoke release"}, capabilities=["deploy"], scope=["release"], action="verify")
+    check("experiment and production packs cannot execute or deploy without approval",
+          experiment_plan.get("status") == "planned" and experiment_plan.get("approval_required") is True
+          and experiment_denied.get("status") == "needs_approval" and prod_preview.get("status") == "planned"
+          and prod_denied.get("status") == "needs_approval" and prod_preview.get("pack", {}).get("deployment") == "not executed by this tool",
+          str({"experiment": experiment_plan, "denied": experiment_denied, "preview": prod_preview, "prod_denied": prod_denied}))
+    mcp_phase_results = [
+        asyncio.run(mcp_server.call_tool("deterministic_route", {"task": "debug auth", "files": ["safe-source.md"]})),
+        asyncio.run(mcp_server.call_tool("context_compact", {"content": "unicode 😀 context"})),
+        asyncio.run(mcp_server.call_tool("skill_lock", {"action": "verify"})),
+        asyncio.run(mcp_server.call_tool("task_packet", {"task": "MCP packet", "files": ["safe-source.md"]})),
+        asyncio.run(mcp_server.call_tool("evidence_path", {"source": evidence_source.get("record", {}).get("stable_link", ""), "target": evidence_target.get("record", {}).get("stable_link", "")})),
+        asyncio.run(mcp_server.call_tool("worktree_experiment", {"task": "MCP plan"})),
+        asyncio.run(mcp_server.call_tool("production_change_pack", {"plan": {"change": "MCP preview"}})),
+    ]
+    check("MCP dispatches every new autonomy phase without hidden execution",
+          all("status" in "".join(chunk.text for chunk in result) for result in mcp_phase_results)
+          and "not executed" in "".join(chunk.text for chunk in mcp_phase_results[-1]).lower(),
+          str(mcp_phase_results))
     from tools.approvals import _path as approval_path
     from tools.decisions import _path as decision_path
     approval_path().write_text("{bad json}\n", encoding="utf-8")

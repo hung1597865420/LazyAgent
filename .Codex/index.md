@@ -18,10 +18,15 @@
 - tools/prod.py — Production readiness gate that aggregates final checks into a hard deploy verdict.
 - tools/gap_tools.py — Static-first production gap tools with 9Router enrichment in max mode.
 - tools/knowledge.py — Append-only Knowledge Fabric, stable record IDs, and rebuildable index.
-- tools/context_fabric.py — Explainable static-first context bundle selection.
-- tools/evals.py / approvals.py / coverage.py — Local reliability, approval-drift, and evidence ledgers.
-- tools/skills_registry.py / decisions.py / worktrees.py / control_plane.py — Governance, shadow decisions, opt-in fan-out, and local status.
+- tools/context_fabric.py / routing.py — Explainable three-layer context, lossless compaction, and deterministic abstaining routing.
+- tools/evals.py / approvals.py / coverage.py — Local reliability, approval-drift, skill golden/negative evaluations, and evidence ledgers.
+- tools/skills_registry.py / decisions.py / worktrees.py / control_plane.py — Skill lock/update governance, shadow decisions, approval-gated experiments, and local status.
+- tools/task_packets.py / evidence_graph.py / change_packs.py — Portable task/provenance receipts, explainable evidence paths, and non-deploying production change packs.
 - install.ps1 — Windows installer: dependencies, MCP registration, global Claude config, smoke test.
+- install-codex-plugin.ps1 — One-command Codex plugin + MCP setup from this repository checkout.
+- CODEX_PLUGIN.md — Public Windows install and update steps for the LazyAgent Codex plugin.
+- .agents/plugins/marketplace.json — Repo marketplace exposing `lazyagent` for Codex.
+- plugins/lazyagent/ — Portable and Codex-compatible LazyAgent plugin metadata and skill.
 - merge_settings.py — Global Claude/Gemini/Codex instruction merge with RULES_VERSION stamp.
 - smoke_test.py — Offline smoke checks for MCP registry and support tools.
 - llmwiki_tool.py — Local/global llmwiki ingest, query, and lint.
@@ -31,7 +36,7 @@
 Claude/Codex/Gemini MCP client -> mcp_server.py -> tools/* + agents.py -> 9Router Proxy / static analyzers.
 Goal flow: prompt -> goal_runner or goal_autopilot(init) -> .harness_goal_state.json -> agent/check/supervisor loop.
 Prod flow: release/prod prompt -> prod_readiness_gate -> final auto/security/review/release/provenance checks -> hard verdict.
-Knowledge flow: post-edit checks -> local JSONL records -> rebuildable SQLite index -> explainable context bundles.
+Knowledge flow: post-edit checks -> task/provenance receipt + local JSONL records -> rebuildable indexes/graphs -> explainable search/timeline/detail context bundles.
 
 ## Constraints / Gotchas
 - `.env` contains secrets and must not be committed.
@@ -43,3 +48,4 @@ Knowledge flow: post-edit checks -> local JSONL records -> rebuildable SQLite in
 - Gap tools keep `mode=safe` offline for smoke, but `mode=max` uses 9Router enrichment by default.
 - JSONL is the source of truth for new local knowledge/governance ledgers; SQLite is rebuildable.
 - Worktree creation, writes, deploys, deletes, merges, and global config changes require explicit approval.
+- Router recommendations are static and may abstain; they never invoke LLMs or bypass a tool's individual safety gate.

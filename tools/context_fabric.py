@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -99,3 +100,63 @@ def context_feedback(*, digest: str, stable_link: str | None = None, useful: boo
     from .knowledge import knowledge_capture_event
     result = knowledge_capture_event(event="idea", title="Context bundle feedback", summary=note[:1000], metadata={"bundle_digest": digest, "stable_link": stable_link, "useful": bool(useful)})
     return {"status": "recorded" if result.get("status") == "recorded" else result.get("status"), "feedback": result}
+
+
+def context_timeline(*, task: str = "", stable_ids: list[str] | None = None, limit: int = 30) -> dict[str, Any]:
+    """Return chronological knowledge evidence as the timeline context layer."""
+    try:
+        size = max(1, min(int(limit), 200))
+    except (TypeError, ValueError):
+        return {"status": "rejected", "error": "invalid_limit"}
+    records = knowledge_list(query=task, limit=200, include_deprecated=True).get("records", [])
+    wanted = {str(value).removeprefix("oc://doc/") for value in (stable_ids or []) if str(value).strip()}
+    if wanted:
+        records = [item for item in records if str(item.get("stable_id")) in wanted]
+    events = []
+    for item in records:
+        stamp = str(item.get("updated_at") or item.get("created_at") or "")
+        events.append({
+            "at": stamp, "stable_link": item.get("stable_link"), "doc_type": item.get("doc_type"),
+            "state": item.get("state"), "title": item.get("title"), "summary": item.get("summary"),
+            "source": item.get("source_path") or ".harness_knowledge/records.jsonl",
+            "version": item.get("version", 1),
+        })
+    events.sort(key=lambda event: (event["at"], str(event.get("stable_link") or "")), reverse=True)
+    return {
+        "status": "completed", "schema": "context_timeline.v1", "task": str(task)[:8000],
+        "events": events[:size], "count": len(events), "fallback": "local_knowledge_only",
+        "llm_used": False,
+    }
+
+
+def context_compact(*, content: str, max_chunk_chars: int = 1500, overlap_chars: int = 200) -> dict[str, Any]:
+    """Losslessly partition Unicode text into overlap-addressable context chunks."""
+    if not isinstance(content, str):
+        return {"status": "rejected", "error": "content_must_be_string"}
+    try:
+        chunk_size, overlap = int(max_chunk_chars), int(overlap_chars)
+    except (TypeError, ValueError):
+        return {"status": "rejected", "error": "invalid_compaction_bounds"}
+    if not 100 <= chunk_size <= 20_000 or not 0 <= overlap < chunk_size:
+        return {"status": "rejected", "error": "invalid_compaction_bounds"}
+    chunks = []
+    start = 0
+    while start < len(content):
+        end = min(len(content), start + chunk_size)
+        # Prefer a nearby newline so chunks remain readable without losing bytes.
+        if end < len(content):
+            boundary = content.rfind("\n", start + max(1, chunk_size // 2), end)
+            if boundary > start:
+                end = boundary + 1
+        body = content[start:end]
+        chunks.append({"index": len(chunks), "start": start, "end": end, "content": body, "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest()})
+        if end == len(content):
+            break
+        start = end - overlap
+    restored = "".join(chunk["content"] if index == 0 else chunk["content"][max(0, chunks[index - 1]["end"] - chunk["start"]):] for index, chunk in enumerate(chunks))
+    return {
+        "status": "completed", "schema": "context_compact.v1", "chunks": chunks,
+        "source_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        "lossless": restored == content, "llm_used": False,
+        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }

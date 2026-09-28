@@ -126,3 +126,50 @@ def reliability_report(*, limit: int = 100) -> dict[str, Any]:
         except (TypeError, ValueError):
             return 0.0
     return {"status": "completed", "runs": total, "pass_rate": sum(row.get("outcome") == "passed" for row in rows) / total if total else 1.0, "average_score": sum(numeric(row, "score") for row in rows) / total if total else 1.0, "total_cost": sum(numeric(row, "cost") for row in rows), "receipts": rows}
+
+
+def skill_eval_suite(*, skill_name: str, cases: list[dict[str, Any]], max_tool_calls: int = 8) -> dict[str, Any]:
+    """Store golden and negative skill prompts with bounded tool expectations."""
+    if not skill_name or not isinstance(cases, list) or not cases:
+        return {"status": "rejected", "error": "skill_name_and_cases_required"}
+    try:
+        budget = max(0, min(int(max_tool_calls), 100))
+    except (TypeError, ValueError):
+        return {"status": "rejected", "error": "invalid_max_tool_calls"}
+    normalised = []
+    for index, case in enumerate(cases[:200]):
+        if not isinstance(case, dict) or not str(case.get("prompt") or "").strip():
+            return {"status": "rejected", "error": "case_prompt_required", "index": index}
+        expected = case.get("expected_tools", [])
+        forbidden = case.get("forbidden_tools", [])
+        if not isinstance(expected, list) or not isinstance(forbidden, list):
+            return {"status": "rejected", "error": "case_tool_lists_required", "index": index}
+        normalised.append({"case_id": str(case.get("case_id") or f"case-{index + 1}")[:120], "kind": str(case.get("kind") or "golden")[:40], "prompt": str(case["prompt"])[:8000], "expected_tools": [str(item)[:120] for item in expected[:30]], "forbidden_tools": [str(item)[:120] for item in forbidden[:30]]})
+    suite = {"suite_id": hashlib.sha256(f"{skill_name}:{time.time_ns()}".encode()).hexdigest()[:20], "skill_name": str(skill_name)[:160], "cases": normalised, "max_tool_calls": budget, "created_at": time.time()}
+    if not _append("skill_suites.jsonl", suite):
+        return {"status": "fallback", "error": "skill_suite_store_unavailable", "suite": suite}
+    return {"status": "recorded", "suite": suite}
+
+
+def skill_eval_run(*, suite_id: str, observed_tools: list[str], output: Any = "", cost: float = 0.0) -> dict[str, Any]:
+    """Evaluate a supplied skill run trace; it never invokes the skill itself."""
+    suite = next((row for row in reversed(_read("skill_suites.jsonl")) if row.get("suite_id") == suite_id), None)
+    if not suite:
+        return {"status": "not_found", "error": "skill_suite_not_found"}
+    if not isinstance(observed_tools, list):
+        return {"status": "rejected", "error": "observed_tools_must_be_list"}
+    observed = [str(item)[:120] for item in observed_tools[:200]]
+    checks = []
+    for case in suite.get("cases", []):
+        expected = set(case.get("expected_tools") or [])
+        forbidden = set(case.get("forbidden_tools") or [])
+        checks.append({"case_id": case.get("case_id"), "expected_present": expected.issubset(observed), "forbidden_absent": not forbidden.intersection(observed)})
+    try:
+        safe_cost = max(0.0, float(cost))
+    except (TypeError, ValueError):
+        return {"status": "rejected", "error": "invalid_cost"}
+    passed = all(item["expected_present"] and item["forbidden_absent"] for item in checks) and len(observed) <= int(suite.get("max_tool_calls", 0))
+    receipt = {"run_id": hashlib.sha256(f"skill:{suite_id}:{time.time_ns()}".encode()).hexdigest()[:20], "suite_id": suite_id, "skill_name": suite.get("skill_name"), "observed_tools": observed, "tool_budget": suite.get("max_tool_calls"), "checks": checks, "output_digest": hashlib.sha256(str(output).encode()).hexdigest(), "cost": safe_cost, "outcome": "passed" if passed else "failed", "created_at": time.time()}
+    if not _append("skill_runs.jsonl", receipt):
+        return {"status": "fallback", "error": "skill_run_store_unavailable", "receipt": receipt}
+    return {"status": "completed", "receipt": receipt, "regression_gate": "passed" if passed else "blocked"}
