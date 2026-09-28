@@ -1,0 +1,20 @@
+{
+  "name": "lazyagent",
+  "interface": {
+    "displayName": "LazyAgent"
+  },
+  "plugins": [
+    {
+      "name": "lazyagent",
+      "source": {
+        "source": "local",
+        "path": "./plugins/lazyagent"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

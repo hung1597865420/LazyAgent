@@ -1,0 +1,22 @@
+{
+  "name": "lazyagent",
+  "version": "0.1.0",
+  "description": "Profile-gated harness workflows for Codex.",
+  "author": {
+    "name": "Local developer"
+  },
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "LazyAgent",
+    "shortDescription": "Run safe, profile-aware harness workflows.",
+    "longDescription": "Uses the installed LazyAgent MCP server for profile-gated checks, reviews, memory, and automation without copying the harness core.",
+    "developerName": "Local developer",
+    "category": "Productivity",
+    "capabilities": ["Interactive"],
+    "defaultPrompt": [
+      "Check my harness profile and run safe checks.",
+      "Review this change with LazyAgent.",
+      "Set up LazyAgent for this Codex workspace."
+    ]
+  }
+}
