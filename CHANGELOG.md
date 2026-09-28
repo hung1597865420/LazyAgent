@@ -2,7 +2,7 @@
 
 All notable project changes should be recorded here before public releases.
 
-## Unreleased
+## 0.2.0 - 2026-09-28
 
 - Added a Knowledge Fabric: stable `oc://doc/<id>` records, explainable
   context bundles, evaluation receipts, approvals, coverage, decision, and
@@ -13,6 +13,11 @@ All notable project changes should be recorded here before public releases.
   and reparse-point path swaps; unsafe state now falls back without crashing.
 - Added LazyAgent public branding, launch playbook, issue templates, and pull request template.
 - Added dark corporate LazyAgent logo/social preview SVG assets and a 60-second demo script.
+- Added public Codex plugin marketplace and one-command local MCP/plugin setup.
+- Expanded static-first automation, task provenance, evidence graphs, skill evaluations, and context routing.
+- Pinned MCP 1.27.2 to keep the FastMCP server API stable in CI.
+
+## Unreleased
 
 ## 0.1.0 - 2026-07-20
 
