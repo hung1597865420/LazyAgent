@@ -102,20 +102,20 @@ Các vai trò chi tiết của 12 Agent được mô tả trong bảng dưới �
 
 | Tên Agent | Deployment Model | Vai trò kỹ thuật |
 | :--- | :--- | :--- |
-| **Manager** | `ag/gemini-3.5-flash-low` | Agent manager mặc định cho `ask_codebase` tiết kiệm, khác họ model với Codex để giảm một màu. |
-| **Synthesizer** | `cx/gpt-5.4-mini` | Fast JSON synthesis/merge cho `panel_review` code findings, ưu tiên rẻ. |
-| **Analyzer** | `cx/gpt-5.5-review` | Đề xuất giải pháp kiến trúc và phân tích trade-offs (concurrency, performance). |
-| **Code A** | `cx/gpt-5.5` | Code agent thứ nhất, code-focused, dùng cho hướng chính. |
-| **Code B** | `ag/gemini-3-flash-agent` | Code/review alternative theo hướng Gemini để tạo phương án khác Code A. |
-| **Reviewer** | `cx/gpt-5.5-review` | Phân tích chất lượng mã nguồn, phát hiện code smells, bugs và logic gaps. |
-| **Tester** | `cx/gpt-5.5` | **Adversarial devil's advocate** — tìm race conditions, hidden assumptions và edge cases mà Reviewer + Security bỏ sót. Mỗi finding kèm input/scenario cụ thể làm code fail. |
-| **Security** | `cx/gpt-5.5-review` | Dò quét lỗ hổng bảo mật (Injection, XSS, Secret exposure) có kèm attack vector. |
-| **Integrity** | `ag/claude-opus-4-6-thinking(max)` | **Stage 2 của panel** — Claude thinking guard cho race condition/missing transaction/partial failure gap và synthesis/dedupe. |
-| **Scanner** | `cx/gpt-5.4-mini` | Static/code-assist scan cho metric/syntactic tools như `dead_code_scanner`, `performance_regression_detector`. |
-| **Debugger** | `cx/gpt-5.5` | Tiếp nhận mã lỗi hoặc trace log, phân tích root cause và tạo file patch (`.diff`). |
-| **Worker** | `ag/gemini-3.5-flash-extra-low` | Tác vụ không phải code: tổng hợp tài liệu, PR/changelog draft, mock data, docstring, boilerplate nhẹ. |
+| **Manager** | `ag/claude-sonnet-5-5` | Agent manager cho `ask_codebase`; Claude khác họ model với Codex để orchestration/decision thật sự đa dạng (không phải lựa chọn vì giá rẻ). |
+| **Synthesizer** | `ag/claude-sonnet-5-5` | Fast JSON synthesis/merge cho `panel_review` code findings. |
+| **Analyzer** | `cx/gpt-5.6-terra-review` | Đề xuất giải pháp kiến trúc và phân tích trade-offs (concurrency, performance). |
+| **Code A** | `cx/gpt-5.6-terra` | Code agent thứ nhất, code-focused, dùng cho hướng chính. |
+| **Code B** | `cx/gpt-5.6-sol` | Code/review alternative dùng biến thể Codex khác Code A để tạo phương án so sánh. |
+| **Reviewer** | `cx/gpt-5.6-terra-review` | Phân tích chất lượng mã nguồn, phát hiện code smells, bugs và logic gaps. |
+| **Tester** | `cx/gpt-5.6-terra` | **Adversarial devil's advocate** — tìm race conditions, hidden assumptions và edge cases mà Reviewer + Security bỏ sót. Mỗi finding kèm input/scenario cụ thể làm code fail. |
+| **Security** | `cx/gpt-5.6-terra-review` | Dò quét lỗ hổng bảo mật (Injection, XSS, Secret exposure) có kèm attack vector. |
+| **Integrity** | `ag/claude-opus-5-5-high` | **Stage 2 của panel** — Claude thinking guard cho race condition/missing transaction/partial failure gap và synthesis/dedupe. |
+| **Scanner** | `cc/claude-haiku-5-5` | Static/code-assist scan cho metric/syntactic tools như `dead_code_scanner`, `performance_regression_detector`. |
+| **Debugger** | `cx/gpt-5.6-terra` | Tiếp nhận mã lỗi hoặc trace log, phân tích root cause và tạo file patch (`.diff`). |
+| **Worker** | `cc/claude-haiku-5-5` | Tác vụ không phải code: tổng hợp tài liệu, PR/changelog draft, mock data, docstring, boilerplate nhẹ. |
 
-Policy hiện tại: non-code/docs worker dùng `ag/gemini-3.5-flash-extra-low`, manager dùng `ag/gemini-3.5-flash-low`, synthesizer/scanner giữ `cx/gpt-5.4-mini`; code/test/debug dùng `cx/gpt-5.5`, Code B dùng `ag/gemini-3-flash-agent`; review/security/analyzer giữ `cx/gpt-5.5-review`, integrity dùng `ag/claude-opus-4-6-thinking(max)`. 5.6 chỉ nằm trong `SPARE_MODELS` cuối danh sách để fallback khi user thật sự cần, không còn là primary.
+Policy hiện tại: non-code/docs worker và scanner dùng `cc/claude-haiku-5-5` (nhẹ/nhanh, genuinely mechanical); manager/synthesizer dùng `ag/claude-sonnet-5-5` (chọn vì phù hợp decision/orchestration, không phải vì giá); code/test/debug dùng `cx/gpt-5.6-terra`, Code B dùng `cx/gpt-5.6-sol` để tạo phương án khác Code A; review/security/analyzer giữ `cx/gpt-5.6-terra-review`; integrity dùng `ag/claude-opus-5-5-high`. Gemini không còn nằm trong routing mặc định (hiện không dùng được trên deployment này) — chỉ còn trong `HARNESS_KNOWN_DEPLOYMENTS` như allowlist opt-in nếu cần dùng tay.
 
 ---
 
@@ -166,25 +166,25 @@ ROUTER_API_KEY=dummy
 ROUTER_USER_AGENT=python-httpx/0.28.1
 
 # 12-agent role mapping. Đổi nếu deployment name trên 9Router khác mặc định.
-MODEL_MANAGER=ag/gemini-3.5-flash-low
-MODEL_SYNTHESIZER=cx/gpt-5.4-mini
-MODEL_ANALYZER=cx/gpt-5.5-review
-MODEL_CODE_A=cx/gpt-5.5
-MODEL_CODE_B=ag/gemini-3-flash-agent
-MODEL_REVIEWER=cx/gpt-5.5-review
-MODEL_TESTER=cx/gpt-5.5
-MODEL_SECURITY=cx/gpt-5.5-review
-MODEL_INTEGRITY=ag/claude-opus-4-6-thinking(max)
-MODEL_SCANNER=cx/gpt-5.4-mini
-MODEL_DEBUGGER=cx/gpt-5.5
-MODEL_WORKER=ag/gemini-3.5-flash-extra-low
+MODEL_MANAGER=ag/claude-sonnet-5-5
+MODEL_SYNTHESIZER=ag/claude-sonnet-5-5
+MODEL_ANALYZER=cx/gpt-5.6-terra-review
+MODEL_CODE_A=cx/gpt-5.6-terra
+MODEL_CODE_B=cx/gpt-5.6-sol
+MODEL_REVIEWER=cx/gpt-5.6-terra-review
+MODEL_TESTER=cx/gpt-5.6-terra
+MODEL_SECURITY=cx/gpt-5.6-terra-review
+MODEL_INTEGRITY=ag/claude-opus-5-5-high
+MODEL_SCANNER=cc/claude-haiku-5-5
+MODEL_DEBUGGER=cx/gpt-5.6-terra
+MODEL_WORKER=cc/claude-haiku-5-5
 
 # Fallback khi primary model bị timeout/rate-limit.
-SPARE_MODELS=ag/gemini-3.5-flash-extra-low,ag/gemini-3.5-flash-low,cx/gpt-5.4-mini,cx/gpt-5.5,cx/gpt-5.5-review,cx/gpt-5.6-sol,cx/gpt-5.6-sol-review
-HARNESS_KNOWN_DEPLOYMENTS=ag/gemini-3-flash-agent,ag/gemini-3.5-flash-low,ag/gemini-3.5-flash-extra-low,ag/claude-opus-4-6-thinking(max),cx/gpt-5.6-sol,cx/gpt-5.6-sol-review,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review,cx/gpt-5.6-luna,cx/gpt-5.6-luna-review,cx/gpt-5.5,cx/gpt-5.5-review,cx/gpt-5.4,cx/gpt-5.4-review,cx/gpt-5.4-mini
+SPARE_MODELS=cx/gpt-5.6-terra,cx/gpt-5.6-terra-review,cx/gpt-5.6-sol,cx/gpt-5.6-sol-review,cx/gpt-5.6-luna,cx/gpt-5.6-luna-review,ag/claude-opus-5-5-high,ag/claude-sonnet-5-5,cc/claude-haiku-5-5
+HARNESS_KNOWN_DEPLOYMENTS=ag/gemini-4-argon-high,ag/gemini-4-argon-medium,ag/gemini-4-argon-low,ag/gemini-3.8-flash-high,ag/gemini-3.8-flash-medium,ag/gemini-3.8-flash-low,ag/claude-opus-5-5-high,ag/claude-opus-5-5-medium,ag/claude-sonnet-5-5,cc/claude-haiku-5-5,cx/gpt-5.6-sol,cx/gpt-5.6-sol-review,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review,cx/gpt-5.6-luna,cx/gpt-5.6-luna-review
 
 # ask_codebase fast path.
-HARNESS_ASK_CODEBASE_MODEL_CHAIN=ag/gemini-3.5-flash-low,cx/gpt-5.4-mini,cx/gpt-5.5,cx/gpt-5.5-review
+HARNESS_ASK_CODEBASE_MODEL_CHAIN=ag/gemini-3.8-flash-low,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review
 HARNESS_ASK_CODEBASE_CONTEXT_BYTES=220000
 HARNESS_ASK_CODEBASE_MAX_OUTPUT_TOKENS=8192
 
@@ -235,14 +235,14 @@ Với 9Router/API pool dùng Codex provider, harness gọi theo chuẩn OpenAI-c
 
 - Base URL phải trỏ tới endpoint `/v1`, ví dụ `https://apipool.example.com/v1`.
 - API key đi vào `ROUTER_API_KEY`; không commit `.env`, không paste key vào log public.
-- Defaults economy hiện tại trộn `ag/...` + `cx/...`: Gemini flash cho manager/worker/alternative coding, Codex cho code/review backbone, Claude Opus thinking cho integrity synthesis. 5.6 chỉ để fallback cuối vì giá cao.
+- Defaults hiện tại trộn `ag/...` + `cc/...` + `cx/...`: Claude Sonnet cho manager/synthesizer (decision/orchestration-fit), Claude Haiku cho scanner/worker (nhẹ/nhanh), Codex `gpt-5.6-terra`/`-sol` cho code/review backbone, Claude Opus thinking cho integrity synthesis. Gemini không còn trong routing mặc định (hiện không dùng được trên deployment này), chỉ còn trong `HARNESS_KNOWN_DEPLOYMENTS` như allowlist opt-in.
 - Một số `ag/...` deployment trả `text/event-stream` dù caller không bật stream. OpenAI Python SDK trong harness đọc được; nếu tự viết script thô thì phải parse SSE `data:` chunks, không `json.loads(raw)` trực tiếp.
 - `ROUTER_USER_AGENT=python-httpx/0.28.1` là quan trọng với một số 9Router pool. Dashboard có thể báo provider connection `success`, nhưng OpenAI Python SDK vẫn bị API/WAF chặn nếu dùng User-Agent mặc định, lỗi thường thấy là `PermissionDeniedError: Your request was blocked.`
 
 Checklist kiểm nhanh sau khi điền `.env`:
 
 ```powershell
-python -c "from config import get_llm_client; c=get_llm_client(); ids=[m.id for m in c.models.list().data]; print(len(ids)); print(all(x in ids for x in ['ag/gemini-3.5-flash-low','ag/gemini-3.5-flash-extra-low','ag/gemini-3-flash-agent','ag/claude-opus-4-6-thinking(max)','cx/gpt-5.5','cx/gpt-5.5-review']))"
+python -c "from config import get_llm_client; c=get_llm_client(); ids=[m.id for m in c.models.list().data]; print(len(ids)); print(all(x in ids for x in ['ag/claude-sonnet-5-5','ag/claude-opus-5-5-high','cc/claude-haiku-5-5','cx/gpt-5.6-terra','cx/gpt-5.6-terra-review','cx/gpt-5.6-sol']))"
 ```
 
 Test inference thật, prompt rất nhỏ:
@@ -754,7 +754,7 @@ ask_codebase(question="Route upload file validate input ở đâu?")
 Defaults hiện tại trong `.env.example`:
 
 ```text
-HARNESS_ASK_CODEBASE_MODEL_CHAIN=ag/gemini-3.5-flash-low,cx/gpt-5.4-mini,cx/gpt-5.5,cx/gpt-5.5-review
+HARNESS_ASK_CODEBASE_MODEL_CHAIN=ag/gemini-3.8-flash-low,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review
 HARNESS_ASK_CODEBASE_TIMEOUT=45
 HARNESS_ASK_CODEBASE_LOAD_BYTES=2500000
 HARNESS_ASK_CODEBASE_CONTEXT_BYTES=220000
@@ -766,7 +766,7 @@ HARNESS_ASK_CODEBASE_INCLUDE_WIKI=0
 
 Giải thích nhanh:
 
-- `HARNESS_ASK_CODEBASE_MODEL_CHAIN` là thứ tự 9Router model thử cho `ask_codebase`; default economy ưu tiên `ag/gemini-3.5-flash-low` rồi `cx/gpt-5.4-mini`/`cx/gpt-5.5`, chỉ dùng `cx/gpt-5.5-review` khi cần. Nếu biến này không set, code tự lấy `MODEL_MANAGER` làm model đầu tiên. Có thể override bằng `HARNESS_ASK_CODEBASE_MODEL_CHAIN` hoặc `HARNESS_ASK_CODEBASE_MODEL`.
+- `HARNESS_ASK_CODEBASE_MODEL_CHAIN` là thứ tự 9Router model thử cho `ask_codebase`; default ưu tiên `ag/gemini-3.8-flash-low` rồi `cx/gpt-5.6-terra`, chỉ dùng `cx/gpt-5.6-terra-review` khi cần. Nếu biến này không set, code tự lấy `MODEL_MANAGER` làm model đầu tiên. Có thể override bằng `HARNESS_ASK_CODEBASE_MODEL_CHAIN` hoặc `HARNESS_ASK_CODEBASE_MODEL`.
 - `USE_SPARES=0` để không treo nhiều phút khi 9Router Manager đuối; fail fast sang fallback local.
 - `LOAD_BYTES` là lượng context đọc rộng ban đầu.
 - `CONTEXT_BYTES` là cap sau prune trước khi gửi 9Router; default 220KB để Manager đỡ timeout, vẫn có thể tăng khi cần reasoning sâu hơn.
@@ -796,7 +796,7 @@ Nếu `ask_codebase` vẫn báo model cũ hoặc không có `model_attempts`, MC
 | `auto_trigger` báo `sent no response or progress for 180s` ở MCP client | MCP client cắt tool trước khi auto-trigger gom xong các check, thường do panel/review con chạy sát deadline | MCP path có hard deadline riêng `HARNESS_MCP_AUTO_TRIGGER_TIMEOUT=150` (max 175) để trả JSON `degraded/timeout` trước khi client treo; panel_review bên trong auto-trigger luôn `fast=true` và `agent_timeout<=35s`. Nếu vẫn timeout, chạy `panel_review` riêng hoặc gọi `auto_trigger` hẹp hơn với ít `changed_files`. |
 | `auto_trigger` warning `active goal ignored...` | `.harness_goal_state.json` còn active từ prompt cũ nhưng task mới không liên quan | Bình thường và an toàn: harness bỏ `goal_alignment` để không nhiễm context cũ. Nếu muốn tiếp tục goal cũ, prompt lại đúng goal đó hoặc xem `goal_runner_control(action="status")`; nếu muốn dọn hẳn, complete/cancel goal bằng tool goal tương ứng. |
 | `secret_scanner` báo secret trong test/regex fixture | Test chứa token/PEM giả nhưng chưa đánh dấu allowlist gần dòng match | Gắn `# pragma: test-secret` cho fixture test hoặc `# pragma: allowlist secret` cho denylist/redaction literal. Không dùng marker cho secret thật trong config/source. |
-| `panel_review` kẹt stage synthesize | Synthesizer model timeout/retry, context quá lớn, hoặc HTTP call dưới OpenAI client không trả kịp | Synthesizer mặc định dùng `cx/gpt-5.4-mini` để tiết kiệm; panel reviewer tắt retry/spare nội bộ; Integrity synthesize cap bằng `HARNESS_PANEL_INTEGRITY_TIMEOUT` (default 75s), fail thì trả `degraded: true` + local dedup; MCP boundary còn bọc deadline riêng để tránh timeout trắng 300s |
+| `panel_review` kẹt stage synthesize | Synthesizer model timeout/retry, context quá lớn, hoặc HTTP call dưới OpenAI client không trả kịp | Synthesizer mặc định dùng `ag/claude-sonnet-5-5`; panel reviewer tắt retry/spare nội bộ; Integrity synthesize cap bằng `HARNESS_PANEL_INTEGRITY_TIMEOUT` (default 75s), fail thì trả `degraded: true` + local dedup; MCP boundary còn bọc deadline riêng để tránh timeout trắng 300s |
 | `visual_reviewer` fail browser | Chưa cài Chromium | `python -m playwright install chromium` |
 | Static index chậm/lỗi native package | `tree-sitter-languages` chưa cài đúng env | `python -m pip install -r requirements.txt` bằng cùng Python đã đăng ký MCP |
 | Auto-Watch không chạy | Env tắt hoặc MCP chưa được gọi trong project | Đảm bảo `HARNESS_AUTO_WATCH=1`; khi bạn prompt làm coding task và harness tool chạy, watcher tự spawn theo project |
@@ -1137,18 +1137,18 @@ Việc review mã nguồn đòi hỏi nhiều khía cạnh phân tích chuyên s
 Panel review chạy **2 stage**:
 
 **Stage 1 — Song song** (`asyncio.gather`): 3 model codex chạy đồng thời, mỗi con chuyên 1 chiều:
-1. `REVIEWER` — bugs, logic errors, anti-patterns (`cx/gpt-5.5-review`)
-2. `SECURITY` — OWASP: injection, XSS, auth flaws, secrets (`cx/gpt-5.5-review`)
-3. `TESTER` — **Adversarial devil's advocate**: tìm những gì 2 reviewer kia BỎ SÓT — race conditions, hidden assumptions, non-obvious edge cases. Mỗi finding bắt buộc kèm input/scenario cụ thể làm code fail. (`cx/gpt-5.5`)
+1. `REVIEWER` — bugs, logic errors, anti-patterns (`cx/gpt-5.6-terra-review`)
+2. `SECURITY` — OWASP: injection, XSS, auth flaws, secrets (`cx/gpt-5.6-terra-review`)
+3. `TESTER` — **Adversarial devil's advocate**: tìm những gì 2 reviewer kia BỎ SÓT — race conditions, hidden assumptions, non-obvious edge cases. Mỗi finding bắt buộc kèm input/scenario cụ thể làm code fail. (`cx/gpt-5.6-terra`)
 
 ```python
 # tools/review.py — Stage 1
 results = await asyncio.gather(*[_run_with_timeout(role) for role in panel])
 ```
 
-**Pre-pass Summarizer** (khi diff/code > 200KB): MANAGER (`ag/gemini-3.5-flash-low`) hoặc SYNTHESIZER (`cx/gpt-5.4-mini`) tóm gọn xuống ~100KB trước khi đưa vào 3 reviewer. Giữ lại: mọi thay đổi security-relevant, logic phân nhánh phức tạp, API/schema thay đổi, dependency imports, tên file + line number chính xác. Bỏ: style/whitespace/comment-only. `fast=True` → bỏ qua pre-pass.
+**Pre-pass Summarizer** (khi diff/code > 200KB): MANAGER (`ag/claude-sonnet-5-5`) hoặc SYNTHESIZER (`ag/claude-sonnet-5-5`) tóm gọn xuống ~100KB trước khi đưa vào 3 reviewer. Giữ lại: mọi thay đổi security-relevant, logic phân nhánh phức tạp, API/schema thay đổi, dependency imports, tên file + line number chính xác. Bỏ: style/whitespace/comment-only. `fast=True` → bỏ qua pre-pass.
 
-**Stage 2 — Sequential** (`INTEGRITY`, `ag/claude-opus-4-6-thinking(max)`): nhận code + toàn bộ findings từ Stage 1 làm input, thực hiện 2 việc trong 1 call:
+**Stage 2 — Sequential** (`INTEGRITY`, `ag/claude-opus-5-5-high`): nhận code + toàn bộ findings từ Stage 1 làm input, thực hiện 2 việc trong 1 call:
 1. **Data integrity review**: race condition (TOCTOU, shared mutable state), missing transaction boundary, non-idempotent ops, partial failure gap, saga/compensation gap
 2. **Synthesis**: dedupe findings từ cả 4 reviewer, sort theo severity, merge `found_by`, trả verdict cuối
 
@@ -1911,8 +1911,7 @@ CREATE TABLE steps (
 | Model tier | Input | Output |
 |---|---|---|
 | Codex Review (`cx/*-review`) | $3.00 | $15.00 |
-| Codex Code (`cx/gpt-5.6-*`, `cx/gpt-5.5`) | $1.00 | $4.00 |
-| Codex Mini (`cx/gpt-5.4-mini`) | $0.15 | $0.60 |
+| Codex Code (`cx/gpt-5.6-terra`, `cx/gpt-5.6-sol`, `cx/gpt-5.6-luna`) | $1.00 | $4.00 |
 | default | $2.00 | $6.00 |
 
 #### Flow ghi log
@@ -2370,14 +2369,14 @@ Luồng tự động:
 
 | Tool (gọi LLM) | AgentRole | Model 9Router | Mục đích |
 |---|---|---|---|
-| `ask_codebase` | MANAGER | primary `ag/gemini-3.5-flash-low`; chain override vẫn có thể dùng `cx/gpt-5.4-mini` → `cx/gpt-5.5` → `cx/gpt-5.5-review` | Q&A xuyên file, fast model chain + local fallback |
-| `panel_review` (merge/dedupe) | SYNTHESIZER | `cx/gpt-5.4-mini` | Gộp findings từ 3 reviewer, fast JSON synthesis |
+| `ask_codebase` | MANAGER | primary `ag/gemini-3.8-flash-low`; chain override vẫn có thể dùng `cx/gpt-5.6-terra` → `cx/gpt-5.6-terra-review` | Q&A xuyên file, fast model chain + local fallback |
+| `panel_review` (merge/dedupe) | SYNTHESIZER | `ag/claude-sonnet-5-5` | Gộp findings từ 3 reviewer, fast JSON synthesis |
 | `consult` | ANALYZER | `cx/gpt-5.5-review` | Kiến trúc + trade-offs, deep reasoning |
-| `alt_implementation` (approach A) | CODE_A | `cx/gpt-5.5` | Implementation proposal code-focused |
-| `alt_implementation` (approach B) | CODE_B | `ag/gemini-3-flash-agent` | Implementation khác biệt theo hướng Gemini để so sánh |
-| `panel_review` (reviewer/tester/security — 3 song song) | REVIEWER + TESTER + SECURITY | `cx/gpt-5.5-review` / `cx/gpt-5.5` / `cx/gpt-5.5-review` | Code quality + adversarial + OWASP |
-| `suggest_fix`, `security_autofix` | DEBUGGER | `cx/gpt-5.5` | Root cause + unified diff patch |
-| `quick_task` | WORKER | `ag/gemini-3.5-flash-extra-low` | Boilerplate, fixtures, docstring, docs/non-code nhẹ |
+| `alt_implementation` (approach A) | CODE_A | `cx/gpt-5.6-terra` | Implementation proposal code-focused |
+| `alt_implementation` (approach B) | CODE_B | `cx/gpt-5.6-sol` | Implementation khác biệt theo biến thể Codex khác để so sánh |
+| `panel_review` (reviewer/tester/security — 3 song song) | REVIEWER + TESTER + SECURITY | `cx/gpt-5.6-terra-review` / `cx/gpt-5.6-terra` / `cx/gpt-5.6-terra-review` | Code quality + adversarial + OWASP |
+| `suggest_fix`, `security_autofix` | DEBUGGER | `cx/gpt-5.6-terra` | Root cause + unified diff patch |
+| `quick_task` | WORKER | `cc/claude-haiku-5-5` | Boilerplate, fixtures, docstring, docs/non-code nhẹ |
 
 > **Ghi chú `panel_review`:** Mỗi lần gọi `panel_review` tốn **4 LLM calls** — 3 parallel (REVIEWER + TESTER + SECURITY) + 1 SYNTHESIZER (nếu findings > 8). Nếu findings ≤ 8, SYNTHESIZER bị skip → chỉ 3 LLM calls, dedup bằng Python local.
 
@@ -2487,12 +2486,12 @@ MCP server giờ tự kiểm `llmwiki/raw/` local và `~/.claude/llmwiki/raw/` g
 
 `ask_codebase`, `panel_review`, `consult`, `suggest_fix`, và các flow dùng `_assemble_context` đều nhận selective wiki context. `tools/core.py` cache wiki pages theo `(mtime, size)` để không đọc lại hàng trăm concept/entity mỗi lần assemble context.
 
-`ask_codebase` dùng 9Router model chain economy mặc định bắt đầu bằng `MODEL_MANAGER` (`ag/gemini-3.5-flash-low`), rồi fallback `cx/gpt-5.4-mini,cx/gpt-5.5,cx/gpt-5.5-review` (override bằng `HARNESS_ASK_CODEBASE_MODEL_CHAIN` hoặc `HARNESS_ASK_CODEBASE_MODEL`). Nếu caller đưa quá nhiều file thì nó pre-filter còn tối đa 15 file bằng direct symbol scan + CodebaseIndex/path keywords, đọc rộng tới `HARNESS_ASK_CODEBASE_LOAD_BYTES`, redact secret-like values, rồi relevance-prune xuống `HARNESS_ASK_CODEBASE_CONTEXT_BYTES` để tránh context loãng. Output budget riêng là `HARNESS_ASK_CODEBASE_MAX_OUTPUT_TOKENS` và tool tự reject answer có dấu hiệu cụt giữa câu/code fence/backtick để chạy tiếp chain hoặc fallback local. Khi CodebaseIndex thiếu hoặc không có hit, tool trả `index_fallback` có strategy và chạy local symbol search; nếu không có code hit thì nạp wiki manifest search bounded. Spares mặc định tắt để không treo nhiều phút; wiki context mặc định tắt cho đường source-code nhanh hơn, bật bằng `HARNESS_ASK_CODEBASE_INCLUDE_WIKI=1` khi cần docs/wiki. Nếu Manager timeout/error/empty hoặc trả câu generic thiếu citation `file:line`, fallback local tự rank context đã prune, trả `Kết luận khả dĩ`, evidence snippet có `file:line`, field `model_attempts` + `context_pack` (`relevant_files`, `snippets`, `markdown`) để agent lấy context ngay, và gợi ý file cần đọc tiếp. Tool cũng unwrap được JSON wrapper như `{"answer": "..."}` nếu Manager lỡ trả JSON.
+`ask_codebase` dùng 9Router model chain mặc định bắt đầu bằng `MODEL_MANAGER` (`ag/gemini-3.8-flash-low`), rồi fallback `cx/gpt-5.6-terra,cx/gpt-5.6-terra-review` (override bằng `HARNESS_ASK_CODEBASE_MODEL_CHAIN` hoặc `HARNESS_ASK_CODEBASE_MODEL`). Nếu caller đưa quá nhiều file thì nó pre-filter còn tối đa 15 file bằng direct symbol scan + CodebaseIndex/path keywords, đọc rộng tới `HARNESS_ASK_CODEBASE_LOAD_BYTES`, redact secret-like values, rồi relevance-prune xuống `HARNESS_ASK_CODEBASE_CONTEXT_BYTES` để tránh context loãng. Output budget riêng là `HARNESS_ASK_CODEBASE_MAX_OUTPUT_TOKENS` và tool tự reject answer có dấu hiệu cụt giữa câu/code fence/backtick để chạy tiếp chain hoặc fallback local. Khi CodebaseIndex thiếu hoặc không có hit, tool trả `index_fallback` có strategy và chạy local symbol search; nếu không có code hit thì nạp wiki manifest search bounded. Spares mặc định tắt để không treo nhiều phút; wiki context mặc định tắt cho đường source-code nhanh hơn, bật bằng `HARNESS_ASK_CODEBASE_INCLUDE_WIKI=1` khi cần docs/wiki. Nếu Manager timeout/error/empty hoặc trả câu generic thiếu citation `file:line`, fallback local tự rank context đã prune, trả `Kết luận khả dĩ`, evidence snippet có `file:line`, field `model_attempts` + `context_pack` (`relevant_files`, `snippets`, `markdown`) để agent lấy context ngay, và gợi ý file cần đọc tiếp. Tool cũng unwrap được JSON wrapper như `{"answer": "..."}` nếu Manager lỡ trả JSON.
 
 Tuning nhanh:
 
 ```text
-HARNESS_ASK_CODEBASE_MODEL_CHAIN=ag/gemini-3.5-flash-low,cx/gpt-5.4-mini,cx/gpt-5.5,cx/gpt-5.5-review
+HARNESS_ASK_CODEBASE_MODEL_CHAIN=ag/gemini-3.8-flash-low,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review
 HARNESS_ASK_CODEBASE_TIMEOUT=45
 HARNESS_ASK_CODEBASE_LOAD_BYTES=2500000
 HARNESS_ASK_CODEBASE_CONTEXT_BYTES=220000
@@ -2568,7 +2567,7 @@ Từ mỗi MCP tool call, harness tự ghi thêm các memory domain liên quan m
 
 Mỗi lần `panel_review` chạy, harness cũng tự ghi một lesson local `lesson_type=panel_review` theo review hash: verdict, summary/error, files, top findings, severity counts và warnings. Chạy lại cùng diff sẽ dedupe bằng `lesson_key=panel_review:<hash>`, nên review cache hoặc retry không làm phình lesson DB.
 
-`lesson_curator` là lớp phân loại/lọc lesson trước khi promote global. Auto append dùng static curator nhanh để gắn `curation` và chỉ tự promote lesson dạng procedure/workflow reusable từ trusted source (`procedure`, `goal_runner`, `goal_runner_fallback`, `mcp_tool_fallback`), không promote `edit_event`, `project_seen`, `checked_edit`, `panel_review`, traceback/timeout, `.env`, local path, secret-like text. Trước khi ghi global, Cangjie-style quality gate bắt buộc lesson phải có title/summary, ít nhất 2 actionable steps, trigger, boundary, `test_prompts` gồm should-trigger/should-not-trigger/edge-case, và không phải common-sense generic. MCP tool `lesson_curator(mode="max")` dùng 9Router 3-agent adjudication theo role model hiện tại (`tester` = `cx/gpt-5.5`, `security`/`reviewer` = `cx/gpt-5.5-review`) cho các candidate/mơ hồ: mỗi agent trả JSON vote, nhưng vẫn phải qua final trusted-source + quality gate; muốn import/promote nguồn manual phải bật rõ `allow_untrusted_promote=true`. `mode="safe"` chỉ chạy static rule để audit nhanh không gọi 9Router.
+`lesson_curator` là lớp phân loại/lọc lesson trước khi promote global. Auto append dùng static curator nhanh để gắn `curation` và chỉ tự promote lesson dạng procedure/workflow reusable từ trusted source (`procedure`, `goal_runner`, `goal_runner_fallback`, `mcp_tool_fallback`), không promote `edit_event`, `project_seen`, `checked_edit`, `panel_review`, traceback/timeout, `.env`, local path, secret-like text. Trước khi ghi global, Cangjie-style quality gate bắt buộc lesson phải có title/summary, ít nhất 2 actionable steps, trigger, boundary, `test_prompts` gồm should-trigger/should-not-trigger/edge-case, và không phải common-sense generic. MCP tool `lesson_curator(mode="max")` dùng 9Router 3-agent adjudication theo role model hiện tại (`tester` = `cx/gpt-5.6-terra`, `security`/`reviewer` = `cx/gpt-5.6-terra-review`) cho các candidate/mơ hồ: mỗi agent trả JSON vote, nhưng vẫn phải qua final trusted-source + quality gate; muốn import/promote nguồn manual phải bật rõ `allow_untrusted_promote=true`. `mode="safe"` chỉ chạy static rule để audit nhanh không gọi 9Router.
 
 Khi `suggest_fix` vá thành công và test pass, harness ghi lesson local gồm `error_signature`, `files`, `fix_summary`, `outcome`, tags, và nếu wiki extraction chạy được thì trỏ thêm `llmwiki/wiki/concepts/...`. Sau mỗi `auto_trigger` có changed files, checks pass, không docs-only, không timeout/blocker, harness tự ghi `lesson_type=checked_edit` local kèm `batch_id`, `diff_hash`, selected/skipped tools để lần sau truy vết lại. Khi `goal_runner` chạy agent bên ngoài và agent phát hiện workflow reusable không phải lỗi, nó có thể in marker nội bộ `HARNESS_LESSON_JSON: {...}` một dòng hoặc nhiều dòng; runner tự parse, redact secret, chống cycle, dedupe bằng SQLite `lesson_key` index, rồi lưu `lesson_type=procedure` vào cả local project và global procedure memory. Nếu agent quên marker nhưng output sau run `completed/success` có block rõ ràng dạng `Reusable workflow`/`Procedure`/`Lesson learned` kèm `Summary` và ít nhất 2 bước bullet/numbered bắt đầu bằng hành động procedural, runner fallback sẽ tự rút procedure lesson và ghi local+global; output lỗi/timeout, marker JSON lỗi, timeline sự cố, hoặc log fix bug theo file sẽ bị bỏ qua. Ngoài goal runner, MCP server cũng có background fallback cho allowlist tool dạng agent/text (`quick_task`, `consult`, `alt_implementation`, `suggest_fix`, `ask_codebase`, `context_auditor`, `swarm_debug`, `incident_responder`, `run_single_agent`): args/result được redact + cap, nếu có structured reusable workflow tương tự thì ghi procedure lesson local+global mà không chặn response. User không cần bấm thêm hay gọi tool riêng.
 

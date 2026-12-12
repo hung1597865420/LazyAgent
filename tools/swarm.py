@@ -102,7 +102,7 @@ def _ask_codebase_model_chain() -> list[str]:
     raw = (
         os.getenv("HARNESS_ASK_CODEBASE_MODEL_CHAIN")
         or os.getenv("HARNESS_ASK_CODEBASE_MODEL")
-        or f"{get_model_config().manager},cx/gpt-5.4-mini,cx/gpt-5.5,cx/gpt-5.5-review"
+        or f"{get_model_config().manager},cx/gpt-5.6-terra,cx/gpt-5.6-terra-review"
     )
     models: list[str] = []
     seen: set[str] = set()
