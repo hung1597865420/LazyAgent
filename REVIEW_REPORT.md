@@ -1,23 +1,20 @@
 # Agent Harness - Báo cáo Review Code tự động
 
-## Kết luận: **🔴 FIX FIRST**
+## Kết luận: **🟢 APPROVE**
 
 ### Tóm tắt:
-5 findings (deduped locally — integrity synthesis unavailable).
+2 findings (deduped locally — integrity synthesis unavailable).
 
 ## Chi tiết các Findings
 
 | Tập tin | Dòng | Mức độ | Nhóm | Lỗi phát hiện | Gợi ý sửa lỗi | Phát hiện bởi |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| tools/integrations.py | 424 | HIGH | error_handling | `_triage_relevant_skills` chỉ kiểm tra `res.status`; nếu `Agent(...).run_async(...)` ném exception hoặc timeout, `_triage_chunk` ném tiếp, `skill_council` fail toàn bộ thay vì fallback keyword như docstring cam kết. Scenario: scanner timeout/connection exception ở một chunk. | Bọc call trong `try/except Exception`, trả `None` cho chunk lỗi; giữ kết quả chunk khác và fallback keyword khi mọi chunk lỗi. Test một chunk raise và test tất cả chunk raise. | tester |
-| tools/integrations.py | 1049 | MEDIUM | logic | `agent_guidance_for_task` truyền `root` cho `integration_router` nhưng không truyền cho `workflow_router`; workspace tùy chỉnh có thể nhận guidance từ repository active khác. | Truyền cùng workspace root: `workflow = workflow_router(task=task, changed_files=changed_files, root=root)` nếu API hỗ trợ; nếu không, cập nhật `workflow_router` để nhận `root`. | reviewer |
-| tools/integrations.py | 347 | MEDIUM | bug | Exception từ `Agent(...).run_async()` thoát khỏi `_triage_chunk`, làm toàn bộ `skill_council` fail thay vì fallback keyword như docstring mô tả. | Bọc lời gọi bằng `try/except Exception`: `try: res = await Agent(...).run_async(prompt, "", json_mode=True)<br>except Exception: return None`. | reviewer |
-| tools/integrations.py | 1049 | MEDIUM | assumption | Gọi `agent_guidance_for_task(..., root='/tmp/workspace-b')` nhưng `workflow_router(task=task, changed_files=changed_files)` không nhận `root`; workflow routes lấy workspace mặc định, có thể sinh guidance từ repository khác. | Truyền `root=root` vào `workflow_router` nếu API hỗ trợ; nếu không, mở rộng API. Test hai workspace có workflow khác nhau, gọi `agent_guidance_for_task(..., root=workspace_b)` và xác nhận guidance chỉ chứa route của workspace_b. | tester |
-| tools/integrations.py | 419 | MEDIUM | edge_case | `candidate_skills=[123]` hoặc list chứa object truthy làm `s.strip()` ném `AttributeError`; input từ tool/API có thể không đúng type dù annotation là `list[str]`. | Lọc `isinstance(s, str)` trước `strip`. Test `candidate_skills=[None, 0, 123, '  skill  ']`, kết quả chỉ giữ `'skill'`. | tester |
+| README.md | 184 | MEDIUM | logic | `HARNESS_ASK_CODEBASE_MODEL_CHAIN` mặc định đặt `ag/gemini-3.8-flash-low`, dù cùng tài liệu nói Gemini không dùng được và không còn routing mặc định. User copy `.env` này làm `ask_codebase` luôn gọi model không khả dụng trước, chờ timeout rồi mới fallback Codex. | Đặt chain bắt đầu bằng manager đang cấu hình: `HARNESS_ASK_CODEBASE_MODEL_CHAIN=ag/claude-sonnet-5-5,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review`. Đồng bộ các đoạn README lặp lại chain Gemini 3.8. | reviewer |
+| README.md | 185 | MEDIUM | assumption | User copy default `HARNESS_ASK_CODEBASE_MODEL_CHAIN=ag/gemini-3.8-flash-low,...` from setup block. README also states Gemini "hiện không dùng được trên deployment này" and "không còn nằm trong routing mặc định". `ask_codebase` first attempts unavailable Gemini, adds timeout/error before Terra fallback; diagnostics show avoidable primary-model failure. | Set documented default chain first model to `ag/claude-sonnet-5-5`, matching `MODEL_MANAGER`, or document Gemini 3.8 as required available deployment. Test: unset override, load documented env, assert first `model_attempts` model exists in router `models.list()` and successful request needs no unavailable-Gemini failure. | tester |
 
 ## Chi tiết cuộc họp Panel
 | Agent Role | Model sử dụng | Trạng thái | Thời gian phản hồi |
 | :--- | :--- | :--- | :--- |
-| REVIEWER | cx/gpt-5.6-terra-review | ✅ | 22.18s |
-| SECURITY | cx/gpt-5.6-terra-review | ❌ | 35.97s |
-| TESTER | cx/gpt-5.6-terra | ✅ | 31.52s |
+| REVIEWER | cx/gpt-5.6-terra-review | ✅ | 17.85s |
+| SECURITY | cx/gpt-5.6-terra-review | ✅ | 19.79s |
+| TESTER | cx/gpt-5.6-terra | ✅ | 18.46s |

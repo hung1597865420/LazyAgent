@@ -184,7 +184,7 @@ SPARE_MODELS=cx/gpt-5.6-terra,cx/gpt-5.6-terra-review,cx/gpt-5.6-sol,cx/gpt-5.6-
 HARNESS_KNOWN_DEPLOYMENTS=ag/gemini-4-argon-high,ag/gemini-4-argon-medium,ag/gemini-4-argon-low,ag/gemini-3.8-flash-high,ag/gemini-3.8-flash-medium,ag/gemini-3.8-flash-low,ag/claude-opus-5-5-high,ag/claude-opus-5-5-medium,ag/claude-sonnet-5-5,cc/claude-haiku-5-5,cx/gpt-5.6-sol,cx/gpt-5.6-sol-review,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review,cx/gpt-5.6-luna,cx/gpt-5.6-luna-review
 
 # ask_codebase fast path.
-HARNESS_ASK_CODEBASE_MODEL_CHAIN=ag/gemini-3.8-flash-low,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review
+HARNESS_ASK_CODEBASE_MODEL_CHAIN=ag/claude-sonnet-5-5,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review
 HARNESS_ASK_CODEBASE_CONTEXT_BYTES=220000
 HARNESS_ASK_CODEBASE_MAX_OUTPUT_TOKENS=8192
 
@@ -754,7 +754,7 @@ ask_codebase(question="Route upload file validate input ở đâu?")
 Defaults hiện tại trong `.env.example`:
 
 ```text
-HARNESS_ASK_CODEBASE_MODEL_CHAIN=ag/gemini-3.8-flash-low,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review
+HARNESS_ASK_CODEBASE_MODEL_CHAIN=ag/claude-sonnet-5-5,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review
 HARNESS_ASK_CODEBASE_TIMEOUT=45
 HARNESS_ASK_CODEBASE_LOAD_BYTES=2500000
 HARNESS_ASK_CODEBASE_CONTEXT_BYTES=220000
@@ -766,7 +766,7 @@ HARNESS_ASK_CODEBASE_INCLUDE_WIKI=0
 
 Giải thích nhanh:
 
-- `HARNESS_ASK_CODEBASE_MODEL_CHAIN` là thứ tự 9Router model thử cho `ask_codebase`; default ưu tiên `ag/gemini-3.8-flash-low` rồi `cx/gpt-5.6-terra`, chỉ dùng `cx/gpt-5.6-terra-review` khi cần. Nếu biến này không set, code tự lấy `MODEL_MANAGER` làm model đầu tiên. Có thể override bằng `HARNESS_ASK_CODEBASE_MODEL_CHAIN` hoặc `HARNESS_ASK_CODEBASE_MODEL`.
+- `HARNESS_ASK_CODEBASE_MODEL_CHAIN` là thứ tự 9Router model thử cho `ask_codebase`; default ưu tiên `ag/claude-sonnet-5-5` rồi `cx/gpt-5.6-terra`, chỉ dùng `cx/gpt-5.6-terra-review` khi cần. Nếu biến này không set, code tự lấy `MODEL_MANAGER` làm model đầu tiên. Có thể override bằng `HARNESS_ASK_CODEBASE_MODEL_CHAIN` hoặc `HARNESS_ASK_CODEBASE_MODEL`.
 - `USE_SPARES=0` để không treo nhiều phút khi 9Router Manager đuối; fail fast sang fallback local.
 - `LOAD_BYTES` là lượng context đọc rộng ban đầu.
 - `CONTEXT_BYTES` là cap sau prune trước khi gửi 9Router; default 220KB để Manager đỡ timeout, vẫn có thể tăng khi cần reasoning sâu hơn.
@@ -2369,7 +2369,7 @@ Luồng tự động:
 
 | Tool (gọi LLM) | AgentRole | Model 9Router | Mục đích |
 |---|---|---|---|
-| `ask_codebase` | MANAGER | primary `ag/gemini-3.8-flash-low`; chain override vẫn có thể dùng `cx/gpt-5.6-terra` → `cx/gpt-5.6-terra-review` | Q&A xuyên file, fast model chain + local fallback |
+| `ask_codebase` | MANAGER | primary `ag/claude-sonnet-5-5`; chain override vẫn có thể dùng `cx/gpt-5.6-terra` → `cx/gpt-5.6-terra-review` | Q&A xuyên file, fast model chain + local fallback |
 | `panel_review` (merge/dedupe) | SYNTHESIZER | `ag/claude-sonnet-5-5` | Gộp findings từ 3 reviewer, fast JSON synthesis |
 | `consult` | ANALYZER | `cx/gpt-5.5-review` | Kiến trúc + trade-offs, deep reasoning |
 | `alt_implementation` (approach A) | CODE_A | `cx/gpt-5.6-terra` | Implementation proposal code-focused |
@@ -2486,12 +2486,12 @@ MCP server giờ tự kiểm `llmwiki/raw/` local và `~/.claude/llmwiki/raw/` g
 
 `ask_codebase`, `panel_review`, `consult`, `suggest_fix`, và các flow dùng `_assemble_context` đều nhận selective wiki context. `tools/core.py` cache wiki pages theo `(mtime, size)` để không đọc lại hàng trăm concept/entity mỗi lần assemble context.
 
-`ask_codebase` dùng 9Router model chain mặc định bắt đầu bằng `MODEL_MANAGER` (`ag/gemini-3.8-flash-low`), rồi fallback `cx/gpt-5.6-terra,cx/gpt-5.6-terra-review` (override bằng `HARNESS_ASK_CODEBASE_MODEL_CHAIN` hoặc `HARNESS_ASK_CODEBASE_MODEL`). Nếu caller đưa quá nhiều file thì nó pre-filter còn tối đa 15 file bằng direct symbol scan + CodebaseIndex/path keywords, đọc rộng tới `HARNESS_ASK_CODEBASE_LOAD_BYTES`, redact secret-like values, rồi relevance-prune xuống `HARNESS_ASK_CODEBASE_CONTEXT_BYTES` để tránh context loãng. Output budget riêng là `HARNESS_ASK_CODEBASE_MAX_OUTPUT_TOKENS` và tool tự reject answer có dấu hiệu cụt giữa câu/code fence/backtick để chạy tiếp chain hoặc fallback local. Khi CodebaseIndex thiếu hoặc không có hit, tool trả `index_fallback` có strategy và chạy local symbol search; nếu không có code hit thì nạp wiki manifest search bounded. Spares mặc định tắt để không treo nhiều phút; wiki context mặc định tắt cho đường source-code nhanh hơn, bật bằng `HARNESS_ASK_CODEBASE_INCLUDE_WIKI=1` khi cần docs/wiki. Nếu Manager timeout/error/empty hoặc trả câu generic thiếu citation `file:line`, fallback local tự rank context đã prune, trả `Kết luận khả dĩ`, evidence snippet có `file:line`, field `model_attempts` + `context_pack` (`relevant_files`, `snippets`, `markdown`) để agent lấy context ngay, và gợi ý file cần đọc tiếp. Tool cũng unwrap được JSON wrapper như `{"answer": "..."}` nếu Manager lỡ trả JSON.
+`ask_codebase` dùng 9Router model chain mặc định bắt đầu bằng `MODEL_MANAGER` (`ag/claude-sonnet-5-5`), rồi fallback `cx/gpt-5.6-terra,cx/gpt-5.6-terra-review` (override bằng `HARNESS_ASK_CODEBASE_MODEL_CHAIN` hoặc `HARNESS_ASK_CODEBASE_MODEL`). Nếu caller đưa quá nhiều file thì nó pre-filter còn tối đa 15 file bằng direct symbol scan + CodebaseIndex/path keywords, đọc rộng tới `HARNESS_ASK_CODEBASE_LOAD_BYTES`, redact secret-like values, rồi relevance-prune xuống `HARNESS_ASK_CODEBASE_CONTEXT_BYTES` để tránh context loãng. Output budget riêng là `HARNESS_ASK_CODEBASE_MAX_OUTPUT_TOKENS` và tool tự reject answer có dấu hiệu cụt giữa câu/code fence/backtick để chạy tiếp chain hoặc fallback local. Khi CodebaseIndex thiếu hoặc không có hit, tool trả `index_fallback` có strategy và chạy local symbol search; nếu không có code hit thì nạp wiki manifest search bounded. Spares mặc định tắt để không treo nhiều phút; wiki context mặc định tắt cho đường source-code nhanh hơn, bật bằng `HARNESS_ASK_CODEBASE_INCLUDE_WIKI=1` khi cần docs/wiki. Nếu Manager timeout/error/empty hoặc trả câu generic thiếu citation `file:line`, fallback local tự rank context đã prune, trả `Kết luận khả dĩ`, evidence snippet có `file:line`, field `model_attempts` + `context_pack` (`relevant_files`, `snippets`, `markdown`) để agent lấy context ngay, và gợi ý file cần đọc tiếp. Tool cũng unwrap được JSON wrapper như `{"answer": "..."}` nếu Manager lỡ trả JSON.
 
 Tuning nhanh:
 
 ```text
-HARNESS_ASK_CODEBASE_MODEL_CHAIN=ag/gemini-3.8-flash-low,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review
+HARNESS_ASK_CODEBASE_MODEL_CHAIN=ag/claude-sonnet-5-5,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review
 HARNESS_ASK_CODEBASE_TIMEOUT=45
 HARNESS_ASK_CODEBASE_LOAD_BYTES=2500000
 HARNESS_ASK_CODEBASE_CONTEXT_BYTES=220000
