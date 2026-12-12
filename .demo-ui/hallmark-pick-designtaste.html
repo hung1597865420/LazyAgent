@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Design-taste mockup</title>
+<style>
+/* design-taste-frontend (v2) · hero-only mockup
+ * Design read: developer-tool SaaS pricing hero for technical buyers, modern-minimal
+ * restrained language, leaning Cobalt + Cream palette family (avoids AI-purple, avoids
+ * beige+brass premium-consumer default) + Outfit/JetBrains Mono pairing (avoids Inter).
+ * Dials: VARIANCE 7 / MOTION 4 (hero-only, kept low since this is a comparison mockup,
+ * not the final build) / DENSITY 3. One theme (light), one accent (cobalt), one radius
+ * scale (12px soft), zero em-dash anywhere, zero eyebrow, nav single line 64px. */
+:root {
+  --bg: #fafafa; --bg-raised: #ffffff; --ink: #18181b; --ink-2: #52525b; --muted: #71717a;
+  --rule: #e4e4e7; --accent: #1d4ed8; --accent-ink: #ffffff; --focus: #1d4ed8;
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif; --font-body: var(--font-display);
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --radius: 12px; --radius-pill: 999px;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --dur: 200ms;
+  --container: 1280px; --gutter: max(24px, 4vw);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0c0c0e; --bg-raised: #151518; --ink: #f4f4f5; --ink-2: #d4d4d8; --muted: #a1a1aa; --rule: #27272a; --accent: #3b82f6; --accent-ink: #0c0c0e; }
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { overflow-x: clip; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 16px; line-height: 1.55; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+a { color: inherit; }
+.container { width: 100%; max-width: var(--container); margin-inline: auto; padding-inline: var(--gutter); }
+nav.bar { height: 64px; display: flex; align-items: center; justify-content: space-between; }
+.word { font-family: var(--font-display); font-weight: 600; letter-spacing: -0.01em; }
+.navlinks { display: flex; align-items: center; gap: 32px; }
+.navlinks a { font-size: 14px; color: var(--ink-2); text-decoration: none; }
+.btn { display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; min-height: 48px; padding: 0 24px; border-radius: var(--radius-pill); font-weight: 500; font-size: 15px; text-decoration: none; transition: background-color var(--dur) var(--ease-out), transform var(--dur) var(--ease-out); }
+.btn--primary { background: var(--accent); color: var(--accent-ink); }
+.btn--primary:hover { background: color-mix(in oklab, var(--accent) 88%, black); }
+.btn--primary:active { transform: scale(0.98); }
+.btn--ghost { border: 1px solid var(--rule); min-height: 40px; padding: 0 18px; }
+.hero { min-height: calc(100dvh - 64px); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 64px; align-items: center; padding-block: clamp(32px, 6vw, 64px); }
+.hero-text { display: flex; flex-direction: column; gap: 20px; max-width: 46ch; }
+h1 { margin: 0; font-family: var(--font-display); font-weight: 600; letter-spacing: -0.02em; line-height: 1.08; font-size: clamp(2.25rem, 2vw + 1.75rem, 3.25rem); max-width: 14ch; }
+.sub { margin: 0; font-size: 1.0625rem; color: var(--ink-2); max-width: 42ch; }
+.actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.install { font-family: var(--font-mono); font-size: 13px; color: var(--ink-2); background: var(--bg-raised); border: 1px solid var(--rule); border-radius: var(--radius-pill); padding: 8px 16px; }
+.terminal { background: var(--bg-raised); border: 1px solid var(--rule); border-radius: var(--radius); padding: 24px; min-height: 60vh; display: flex; flex-direction: column; justify-content: center; gap: 16px; }
+.term-label { font-size: 13px; color: var(--muted); font-family: var(--font-mono); }
+pre { margin: 0; font-family: var(--font-mono); font-size: 13.5px; line-height: 1.7; color: var(--ink); white-space: pre-wrap; overflow-wrap: break-word; }
+.term-prompt { color: var(--accent); }
+.term-ok { color: #15803d; }
+@media (prefers-color-scheme: dark) { .term-ok { color: #4ade80; } }
+@media (max-width: 60rem) { .hero { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="container">
+  <nav class="bar">
+    <a href="#" class="word">agent-harness</a>
+    <div class="navlinks">
+      <a href="#">Docs</a>
+      <a href="#">Pricing</a>
+      <a href="#" class="btn btn--ghost">Start free</a>
+    </div>
+  </nav>
+</header>
+<main class="container hero">
+  <div class="hero-text">
+    <h1>Route your coding agent through review.</h1>
+    <p class="sub">12 models, 160+ tools, one local MCP server. Free to start.</p>
+    <div class="actions">
+      <a href="#" class="btn btn--primary">Start free</a>
+      <code class="install">npx agent-harness install</code>
+    </div>
+  </div>
+  <div class="terminal" aria-label="Real install output">
+    <div class="term-label">~/project</div>
+    <pre><span class="term-prompt">$</span> npx agent-harness install
+Detected: Claude Code, Codex CLI
+Registered 160 MCP tools across 12 models
+<span class="term-ok">Done.</span> panel_review, consult, auto_trigger ready.</pre>
+  </div>
+</main>
+</body>
+</html>

@@ -1,0 +1,170 @@
+<title>Editorial harness pricing</title>
+<meta name="claude:search" content="Warm editorial pricing page for Agent Harness, a local multi-model coding router. Monochrome bone-and-charcoal palette, Newsreader serif headings paired with IBM Plex Sans body text, muted pastel tags, a bento feature grid, a comparison table and an accordion FAQ. Notion/Linear-style minimalist SaaS pricing page.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,wght@0,500;0,600;1,500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+  /* Layout: narrow editorial column, bento feature grid, hairline comparison table, accordion FAQ */
+  :root{
+    --bg:#fbfbfa; --card:#ffffff; --fg:#1f2322; --muted:#6c6c66; --line:#e6e4df;
+    --red-bg:#fdebec; --red-fg:#9f2f2d; --blue-bg:#e1f3fe; --blue-fg:#1f6c9f; --green-bg:#edf3ec; --green-fg:#346538;
+    --font-serif:'Newsreader',Georgia,serif; --font-sans:'IBM Plex Sans',system-ui,sans-serif; --font-mono:'IBM Plex Mono',ui-monospace,monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --bg:#17191a; --card:#1e201f; --fg:#ececea; --muted:#9a9a93; --line:#2c2e2c;
+      --red-bg:#3a2222; --red-fg:#f1958f; --blue-bg:#1d2d36; --blue-fg:#8fc6ea; --green-bg:#223226; --green-fg:#97c89f;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg:#17191a; --card:#1e201f; --fg:#ececea; --muted:#9a9a93; --line:#2c2e2c;
+    --red-bg:#3a2222; --red-fg:#f1958f; --blue-bg:#1d2d36; --blue-fg:#8fc6ea; --green-bg:#223226; --green-fg:#97c89f;
+    color-scheme: dark;
+  }
+  *{box-sizing:border-box}
+  body{background:var(--bg);color:var(--fg);font-family:var(--font-sans);margin:0;line-height:1.6}
+  .wrap{max-width:900px;margin:0 auto;padding-inline:max(20px,env(safe-area-inset-left,0px)) max(20px,env(safe-area-inset-right,0px))}
+  h1,h2,h3{font-family:var(--font-serif);font-weight:600;letter-spacing:-.01em;text-wrap:balance;margin:0}
+  a{color:inherit}
+  kbd{font-family:var(--font-mono);font-size:12.5px;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:2px 6px}
+
+  nav{display:flex;align-items:center;justify-content:space-between;padding-block:24px;border-bottom:1px solid var(--line)}
+  .brand{font-family:var(--font-serif);font-style:italic;font-size:18px}
+  .navlinks{display:flex;gap:26px;font-size:14px;color:var(--muted)}
+  .navlinks a{text-decoration:none}
+  .navlinks a:hover{color:var(--fg)}
+  .btn{display:inline-block;padding:10px 18px;border-radius:5px;font-size:14px;font-weight:500;text-decoration:none;
+    transition:transform .2s cubic-bezier(.16,1,.3,1)}
+  .btn:active{transform:scale(.98)}
+  .btn-dark{background:var(--fg);color:var(--bg)}
+  .btn-outline{border:1px solid var(--line)}
+
+  .hero{padding-block:64px 36px}
+  .tag{display:inline-block;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
+    border:1px solid var(--line);border-radius:999px;padding:5px 12px;margin-bottom:20px}
+  .hero h1{font-size:clamp(2rem,4.6vw,3rem);max-width:19ch}
+  .hero p{max-width:60ch;color:var(--muted);font-size:1.05rem;margin-top:16px}
+  .hero .run{margin-top:26px;display:flex;align-items:center;gap:10px;font-size:14px;color:var(--muted)}
+
+  .bento{display:grid;grid-template-columns:repeat(12,1fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-block:48px}
+  .card{grid-column:span 4;background:var(--card);padding:28px 24px;display:flex;flex-direction:column;gap:16px}
+  .card.wide{grid-column:span 12;flex-direction:row;align-items:flex-start;gap:28px;flex-wrap:wrap}
+  .tier{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+  .tier b{color:var(--fg)}
+  .price{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+  .price .num{font-size:2.1rem}
+  .price .per{color:var(--muted);font-size:12.5px}
+  .desc{color:var(--muted);font-size:14px}
+  .pills{display:flex;flex-wrap:wrap;gap:8px}
+  .pill{font-size:12px;border-radius:999px;padding:5px 11px;font-weight:500}
+  .pill.r{background:var(--red-bg);color:var(--red-fg)}
+  .pill.b{background:var(--blue-bg);color:var(--blue-fg)}
+  .pill.g{background:var(--green-bg);color:var(--green-fg)}
+  .card .btn{margin-top:auto;text-align:center}
+
+  table{width:100%;border-collapse:collapse;font-size:14px;margin-block:56px}
+  caption{text-align:left;font-family:var(--font-serif);font-size:1.3rem;margin-bottom:18px}
+  th,td{text-align:left;padding:13px 10px;border-bottom:1px solid var(--line)}
+  th{color:var(--muted);font-weight:500;font-size:12px;letter-spacing:.05em;text-transform:uppercase}
+  td:not(:first-child),th:not(:first-child){text-align:center;font-family:var(--font-mono);font-size:13px}
+  .yes{color:var(--green-fg)}
+  .tableoverflow{overflow-x:auto}
+
+  .faq{margin-block:56px}
+  .faq h2{font-size:1.5rem;margin-bottom:6px}
+  .q{border-bottom:1px solid var(--line)}
+  .q summary{list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center;padding-block:18px;font-weight:500}
+  .q summary::-webkit-details-marker{display:none}
+  .q .sign{color:var(--muted)}
+  .q[open] .sign{transform:rotate(45deg)}
+  .q .sign{display:inline-block;transition:transform .2s}
+  .q p{margin:0 0 18px;color:var(--muted);max-width:60ch}
+
+  footer{padding-block:32px;border-top:1px solid var(--line);color:var(--muted);font-size:13px;display:flex;justify-content:space-between}
+
+  @media (max-width:720px){
+    .bento{grid-template-columns:1fr}
+    .card{grid-column:1}
+    .card.wide{flex-direction:column}
+    .navlinks{display:none}
+    table{font-size:12.5px}
+    footer{flex-direction:column;gap:8px}
+  }
+</style>
+<div class="wrap">
+  <nav>
+    <div class="brand">Agent Harness</div>
+    <div class="navlinks"><a href="#tiers">Pricing</a><a href="#compare">Compare</a><a href="#faq">FAQ</a></div>
+    <a class="btn btn-dark" href="#tiers">Get started</a>
+  </nav>
+
+  <section class="hero">
+    <span class="tag">Pricing</span>
+    <h1>One harness, priced by how much review you need</h1>
+    <p>Agent Harness sits in front of a 9Router pool of up to twelve models and exposes consult, panel review and release gates as plain MCP tools. Every tier runs the same local server — the difference is how much of it is switched on.</p>
+    <div class="run">Install in one line &mdash; <kbd>npx agent-harness install</kbd></div>
+  </section>
+
+  <div class="bento" id="tiers">
+    <div class="card">
+      <div class="tier"><b>Solo</b></div>
+      <div class="price"><span class="num">$0</span><span class="per"> / local</span></div>
+      <p class="desc">One developer, one machine, every static tool offline.</p>
+      <div class="pills"><span class="pill g">1 model route</span><span class="pill b">Local ledger</span></div>
+      <a class="btn btn-outline" href="#">Install</a>
+    </div>
+    <div class="card">
+      <div class="tier"><b>Team</b></div>
+      <div class="price"><span class="num">$29</span><span class="per"> / seat / mo</span></div>
+      <p class="desc">Shared router pool with a real review quorum on every merge.</p>
+      <div class="pills"><span class="pill g">12 models</span><span class="pill r">3-way review</span></div>
+      <a class="btn btn-dark" href="#">Start trial</a>
+    </div>
+    <div class="card">
+      <div class="tier"><b>Studio</b></div>
+      <div class="price"><span class="num">Custom</span><span class="per"> / dedicated</span></div>
+      <p class="desc">Release gates and audit ledgers for regulated teams.</p>
+      <div class="pills"><span class="pill b">SSO</span><span class="pill r">Release gate</span></div>
+      <a class="btn btn-outline" href="#">Talk to us</a>
+    </div>
+    <div class="card wide">
+      <div style="flex:1;min-width:220px">
+        <div class="tier">Included on every tier</div>
+        <p class="desc" style="margin-top:8px">consult &middot; suggest_fix &middot; ask_codebase &middot; quick_task &middot; local JSONL evidence ledger, no cloud telemetry by default.</p>
+      </div>
+      <div style="flex:1;min-width:220px">
+        <div class="tier">What scales with price</div>
+        <p class="desc" style="margin-top:8px">Model pool size, review quorum depth, shared vs. per-machine ledgers, and whether release gates can block a deploy.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="tableoverflow" id="compare">
+  <table>
+    <caption>Compare tiers</caption>
+    <thead><tr><th>Capability</th><th>Solo</th><th>Team</th><th>Studio</th></tr></thead>
+    <tbody>
+      <tr><td>9Router model routes</td><td>1</td><td>12</td><td>Dedicated</td></tr>
+      <tr><td>panel_review reviewers</td><td>&ndash;</td><td>3</td><td>3 + synthesis pass</td></tr>
+      <tr><td>goal_autopilot multi-step runs</td><td>&ndash;</td><td class="yes">&check;</td><td class="yes">&check;</td></tr>
+      <tr><td>FinOps cost dashboard</td><td>&ndash;</td><td class="yes">&check;</td><td class="yes">&check;</td></tr>
+      <tr><td>prod_readiness_gate release gate</td><td>&ndash;</td><td>&ndash;</td><td class="yes">&check;</td></tr>
+      <tr><td>Provenance / evidence ledgers</td><td>Local only</td><td>Shared</td><td>Audit-grade</td></tr>
+      <tr><td>SSO</td><td>&ndash;</td><td>&ndash;</td><td class="yes">&check;</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <section class="faq" id="faq">
+    <h2>Questions teams actually ask</h2>
+    <details class="q" open><summary><span>Does Solo really not phone home?</span><span class="sign">+</span></summary><p>Correct — lessons, coverage and evidence ledgers stay in local JSONL files. Nothing leaves the machine unless you point the harness at a 9Router endpoint yourself.</p></details>
+    <details class="q"><summary><span>What actually changes at Team?</span><span class="sign">+</span></summary><p>panel_review runs a real three-reviewer quorum instead of a single pass, and the lesson and FinOps ledgers become shared across the team instead of per machine.</p></details>
+    <details class="q"><summary><span>Can Studio run on our own infrastructure?</span><span class="sign">+</span></summary><p>Yes — Studio is sized around a 9Router deployment you control; the harness itself stays a local process on each developer's machine either way.</p></details>
+  </section>
+
+  <footer>
+    <span>&copy; Agent Harness</span>
+    <span>Built on 9Router</span>
+  </footer>
+</div>

@@ -1,0 +1,179 @@
+<title>Meridian — editorial</title>
+<meta name="claude:search" content="Minimalist editorial landing page for Meridian, a time-tracking and invoicing tool for freelance consultants. Warm off-white background, serif display headline, bento feature grid, pale pastel tags, faux-browser-chrome product mockup. Resembles a Notion or Linear marketing page.">
+<style>
+:root {
+  --bg: #FBFBFA; --surface: #FFFFFF; --border: #EAEAEA;
+  --ink: #2F3437; --ink-muted: #787774; --ink-strong: #111111;
+  --pastel-blue-bg: #E1F3FE; --pastel-blue-fg: #1F6C9F;
+  --pastel-green-bg: #EDF3EC; --pastel-green-fg: #346538;
+  --pastel-yellow-bg: #FBF3DB; --pastel-yellow-fg: #956400;
+  --pastel-red-bg: #FDEBEC; --pastel-red-fg: #9F2F2D;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #17181A; --surface: #1D1F21; --border: #2B2D30;
+    --ink: #E7E6E3; --ink-muted: #9A9892; --ink-strong: #FAFAF8;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #17181A; --surface: #1D1F21; --border: #2B2D30;
+  --ink: #E7E6E3; --ink-muted: #9A9892; --ink-strong: #FAFAF8;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--ink);
+  font-family: 'Manrope', 'Helvetica Neue', sans-serif;
+  line-height: 1.6; -webkit-font-smoothing: antialiased;
+}
+.wrap { max-width: 1040px; margin: 0 auto; padding-left: max(20px, env(safe-area-inset-left,0px)); padding-right: max(20px, env(safe-area-inset-right,0px)); }
+nav.wrap { display:flex; align-items:center; justify-content:space-between; padding-block: 22px; }
+.logo { font-family:'Instrument Serif', serif; font-size:22px; color:var(--ink-strong); letter-spacing:-0.01em; }
+.navlinks { display:flex; gap:28px; align-items:center; font-size:14px; color:var(--ink-muted); }
+.navlinks a { color:inherit; text-decoration:none; }
+.btn-primary {
+  background:var(--ink-strong); color:var(--bg); border:none; border-radius:6px;
+  padding:10px 18px; font-size:14px; font-weight:600; cursor:pointer;
+  transition: transform .2s ease, background .2s ease; font-family:inherit;
+}
+.btn-primary:hover { background:#333; }
+.btn-primary:active { transform:scale(0.98); }
+.hero { padding-block: 72px 56px; max-width: 720px; }
+.eyebrow {
+  display:inline-block; font-size:11px; text-transform:uppercase; letter-spacing:.08em;
+  background:var(--pastel-blue-bg); color:var(--pastel-blue-fg); padding:5px 12px; border-radius:9999px; margin-bottom:20px;
+}
+h1 {
+  font-family:'Instrument Serif', serif; font-weight:400; font-size:clamp(2.4rem,5vw,3.6rem);
+  letter-spacing:-0.03em; line-height:1.08; color:var(--ink-strong); margin:0 0 20px;
+}
+.sub { font-size:17px; color:var(--ink-muted); max-width:520px; margin:0 0 28px; }
+.hero-actions { display:flex; gap:14px; align-items:center; }
+.link-quiet { font-size:14px; color:var(--ink-muted); text-decoration:underline; text-underline-offset:3px; }
+
+.mock {
+  margin-top:56px; border:1px solid var(--border); border-radius:12px; overflow:hidden;
+  background:var(--surface); box-shadow:0 0 0 rgba(0,0,0,0);
+}
+.mock-bar { display:flex; gap:7px; padding:12px 16px; border-bottom:1px solid var(--border); }
+.mock-dot { width:9px; height:9px; border-radius:50%; background:#DDD; }
+.mock-body { padding:28px; display:grid; grid-template-columns: 1.3fr 1fr; gap:24px; }
+.mock-client { font-size:13px; color:var(--ink-muted); margin-bottom:4px; }
+.mock-name { font-family:'Instrument Serif', serif; font-size:22px; color:var(--ink-strong); margin-bottom:18px; }
+.mock-row { display:flex; justify-content:space-between; font-size:13px; padding:8px 0; border-bottom:1px solid var(--border); color:var(--ink-muted); }
+.mock-row b { color:var(--ink-strong); font-weight:600; font-family:'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; }
+.mock-total { display:flex; flex-direction:column; justify-content:center; align-items:flex-start; background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:20px; }
+.mock-total span { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--ink-muted); margin-bottom:6px; }
+.mock-total b { font-family:'JetBrains Mono', monospace; font-size:28px; color:var(--ink-strong); font-variant-numeric: tabular-nums; }
+.mock-tag { display:inline-block; margin-top:10px; font-size:10px; text-transform:uppercase; letter-spacing:.06em; background:var(--pastel-green-bg); color:var(--pastel-green-fg); padding:3px 9px; border-radius:9999px; }
+
+section { padding-block: 64px; }
+.section-head { max-width:560px; margin-bottom:36px; }
+.section-head .eyebrow { background:var(--pastel-yellow-bg); color:var(--pastel-yellow-fg); }
+h2 { font-family:'Instrument Serif', serif; font-weight:400; font-size:clamp(1.6rem,3vw,2.1rem); letter-spacing:-0.02em; color:var(--ink-strong); margin:0 0 10px; }
+.section-head p { color:var(--ink-muted); margin:0; }
+
+.bento { display:grid; grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(2, auto); gap:1px; background:var(--border); border:1px solid var(--border); border-radius:12px; overflow:hidden; }
+.card { background:var(--surface); padding:28px; opacity:0; transform:translateY(12px); transition:opacity .6s cubic-bezier(.16,1,.3,1), transform .6s cubic-bezier(.16,1,.3,1), box-shadow .2s ease; }
+.card.in { opacity:1; transform:translateY(0); }
+.card:hover { box-shadow:0 2px 8px rgba(0,0,0,.04); }
+.card:nth-child(1) { grid-column: span 2; grid-row: span 2; }
+.card:nth-child(2) { grid-column: span 2; }
+.card:nth-child(3) { grid-column: span 1; }
+.card:nth-child(4) { grid-column: span 1; }
+.card-tag { font-size:10px; text-transform:uppercase; letter-spacing:.07em; color:var(--ink-muted); margin-bottom:10px; }
+.card h3 { font-size:17px; font-weight:700; margin:0 0 8px; color:var(--ink-strong); }
+.card p { font-size:14px; color:var(--ink-muted); margin:0; }
+@media (max-width: 720px) {
+  .bento { grid-template-columns: 1fr; }
+  .card:nth-child(1), .card:nth-child(2), .card:nth-child(3), .card:nth-child(4) { grid-column: span 1; grid-row: span 1; }
+  .mock-body { grid-template-columns: 1fr; }
+}
+
+.cta { text-align:center; padding-block:80px; border-top:1px solid var(--border); }
+.cta h2 { font-size:clamp(1.8rem,4vw,2.4rem); }
+.cta p { color:var(--ink-muted); margin-bottom:26px; }
+footer.wrap { display:flex; justify-content:space-between; padding-block:28px; border-top:1px solid var(--border); font-size:13px; color:var(--ink-muted); }
+</style>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Manrope:wght@400;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+
+<nav class="wrap">
+  <div class="logo">Meridian</div>
+  <div class="navlinks">
+    <a href="#features">Features</a>
+    <a href="#pricing-note">Pricing</a>
+    <button class="btn-primary" type="button" onclick="document.getElementById('cta-btn').scrollIntoView({behavior:'smooth'})">Start free trial</button>
+  </div>
+</nav>
+
+<header class="wrap hero">
+  <span class="eyebrow">Built for independent consultants</span>
+  <h1>Track every billable hour.<br>Invoice without the spreadsheet.</h1>
+  <p class="sub">Meridian times your work, applies the right rate per client, and turns the week into a sendable invoice — so the admin takes minutes, not an evening.</p>
+  <div class="hero-actions">
+    <button class="btn-primary" type="button" id="cta-btn">Start free trial</button>
+    <a class="link-quiet" href="#features">See how it works</a>
+  </div>
+
+  <div class="mock">
+    <div class="mock-bar"><span class="mock-dot"></span><span class="mock-dot"></span><span class="mock-dot"></span></div>
+    <div class="mock-body">
+      <div>
+        <div class="mock-client">This week — sample workspace</div>
+        <div class="mock-name">Reyes Design Studio</div>
+        <div class="mock-row"><span>Mon–Fri logged hours</span><b>32.5h</b></div>
+        <div class="mock-row"><span>Contract rate</span><b>$145/hr</b></div>
+        <div class="mock-row"><span>Unbilled sessions</span><b>6</b></div>
+      </div>
+      <div class="mock-total">
+        <span>Ready to invoice</span>
+        <b>$4,712.50</b>
+        <span class="mock-tag">Draft ready</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section class="wrap" id="features">
+  <div class="section-head">
+    <span class="eyebrow">Features</span>
+    <h2>Four things, done precisely</h2>
+    <p>No dashboards you don't need. Just the parts of running a freelance practice that are easy to let slide.</p>
+  </div>
+  <div class="bento">
+    <div class="card"><div class="card-tag">Timekeeping</div><h3>A timer that lives where you work</h3><p>Start it from the browser extension or your phone's lock screen. Sessions round to the nearest 6 minutes automatically, matching standard billing increments.</p></div>
+    <div class="card"><div class="card-tag">Invoicing</div><h3>One click from hours to invoice</h3><p>Logged time becomes a branded PDF with your terms, due date, and a pay-by-card link. Overdue invoices get a polite automatic reminder on day 7.</p></div>
+    <div class="card"><div class="card-tag">Client rates</div><h3>Different terms per client</h3><p>Set an hourly rate, a fixed project fee, or a monthly retainer per client — Meridian bills each the way you actually agreed to.</p></div>
+    <div class="card"><div class="card-tag">Reports</div><h3>Know your realized rate</h3><p>See utilization and effective hourly rate by month, client, or project. Export any view to CSV for your accountant.</p></div>
+  </div>
+</section>
+
+<section class="wrap cta">
+  <h2>Send your first invoice this week.</h2>
+  <p id="pricing-note">Free for your first client. No card required to start.</p>
+  <button class="btn-primary" type="button" onclick="document.getElementById('cta-btn').scrollIntoView({behavior:'smooth'})">Start free trial</button>
+</section>
+
+<footer class="wrap">
+  <span>Meridian</span>
+  <span>&copy; 2026</span>
+</footer>
+
+<script>
+(function(){
+  try {
+    var io = new IntersectionObserver(function(entries){
+      entries.forEach(function(e, i){
+        if (e.isIntersecting) { setTimeout(function(){ e.target.classList.add('in'); }, i * 80); io.unobserve(e.target); }
+      });
+    }, { threshold: 0.15 });
+    document.querySelectorAll('.card').forEach(function(c){ io.observe(c); });
+  } catch (err) {
+    document.querySelectorAll('.card').forEach(function(c){ c.classList.add('in'); });
+  }
+})();
+</script>

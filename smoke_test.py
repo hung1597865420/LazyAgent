@@ -311,7 +311,7 @@ _orig_spares = os.environ.get("SPARE_MODELS")
 _orig_known = os.environ.get("HARNESS_KNOWN_DEPLOYMENTS")
 try:
     os.environ["MODEL_WORKER"] = " "
-    check("ModelConfig fallback khi MODEL_* rỗng", get_model_config().worker == "ag/gemini-3.5-flash-extra-low")
+    check("ModelConfig fallback khi MODEL_* rỗng", get_model_config().worker == "cc/claude-haiku-5-5")
     os.environ["MODEL_WORKER"] = "custom-spare"
     os.environ["SPARE_MODELS"] = "custom-spare,no-such-model"
     os.environ["HARNESS_KNOWN_DEPLOYMENTS"] = ""
@@ -756,6 +756,8 @@ expected.update({
     "control_plane_status",
     "control_plane_api",
     "wiki_profile",
+    "rewrite_task_for_routing",
+    "skill_council",
 })
 check(f"MCP đăng ký đủ {len(expected)} tool", tool_names == expected,
       f"thiếu {expected - tool_names}, thừa {tool_names - expected}")
@@ -1376,6 +1378,10 @@ check("market_research_advisor tạo research plan khi context đủ",
       research_clarified_json.get("status") == "completed"
       and research_clarified_json.get("research_queries")
       and research_clarified_json.get("brief_template", {}).get("market_patterns_to_borrow"),
+      str(research_clarified_json)[:2000])
+check("market_research_advisor yêu cầu research thật thay vì đoán mò",
+      "research_execution_hint" in research_clarified_json
+      and "memory" in research_clarified_json["research_execution_hint"].lower(),
       str(research_clarified_json)[:2000])
 ba_route_smoke = asyncio.run(mcp_server.call_tool("workflow_router", {
     "task": "build new employee onboarding workflow with approvals and dashboard",
@@ -2001,14 +2007,127 @@ ui_route_smoke = asyncio.run(mcp_server.call_tool("ui_skill_router", {
     "changed_files": ["src/app/page.tsx", "src/app/styles.css"],
 }))
 ui_route_json = json.loads(ui_route_smoke[0].text)
-check("ui_skill_router chọn tối đa 3 skill",
+check("ui_skill_router chọn tối đa 4 skill",
       ui_route_json.get("ui_route", {}).get("triggered") is True
-      and 1 <= len(ui_route_json.get("ui_route", {}).get("selected", [])) <= 3,
+      and 1 <= len(ui_route_json.get("ui_route", {}).get("selected", [])) <= 4,
       str(ui_route_json))
 ui_selected_slugs = [item.get("slug") for item in ui_route_json.get("ui_route", {}).get("selected", [])]
 check("ui_skill_router includes UI/UX advisor",
       "ui-ux-advisor" in ui_selected_slugs,
       str(ui_route_json))
+motion_craft_smoke = asyncio.run(mcp_server.call_tool("ui_skill_router", {
+    "task": "polish hover and press easing for the dropdown menu",
+    "changed_files": ["src/app/menu.tsx"],
+}))
+motion_craft_json = json.loads(motion_craft_smoke[0].text)
+motion_craft_slugs = [item.get("slug") for item in motion_craft_json.get("ui_route", {}).get("selected", [])]
+check("ui_skill_router includes motion-craft for easing/press/dropdown tasks",
+      "motion-craft" in motion_craft_slugs,
+      str(motion_craft_json))
+check("ui_skill_router wires installed_skill_route/existing_automation (dynamic local discovery)",
+      "installed_skill_route" in ui_route_json.get("ui_route", {})
+      and "existing_automation" in ui_route_json.get("ui_route", {}),
+      str(ui_route_json))
+
+rewrite_smoke = asyncio.run(mcp_server.call_tool("rewrite_task_for_routing", {
+    "task": "làm lại trang giá cho đẹp, đừng để nó giống kiểu AI tạo sẵn generic",
+}))
+rewrite_json = json.loads(rewrite_smoke[0].text)
+check("rewrite_task_for_routing trả bản viết lại non-empty khi llm_enabled",
+      rewrite_json.get("status") == "rewritten" and bool(rewrite_json.get("rewritten")),
+      str(rewrite_json))
+rewrite_empty_smoke = asyncio.run(mcp_server.call_tool("rewrite_task_for_routing", {"task": ""}))
+rewrite_empty_json = json.loads(rewrite_empty_smoke[0].text)
+check("rewrite_task_for_routing skip khi task rỗng, không gọi LLM",
+      rewrite_empty_json.get("status") == "skipped" and rewrite_empty_json.get("rewritten") == "",
+      str(rewrite_empty_json))
+
+from tools import skill_discovery as _skill_discovery
+import tempfile as _tempfile
+import unittest.mock as _mock
+
+with _tempfile.TemporaryDirectory() as _sd_tmp:
+    _sd_root = Path(_sd_tmp)
+    _proj_skill = _sd_root / ".agents" / "skills" / "demo-skill"
+    _proj_skill.mkdir(parents=True)
+    (_proj_skill / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: project version should win\n---\nbody\n", encoding="utf-8")
+    _broken_skill = _sd_root / ".agents" / "skills" / "broken-skill"
+    _broken_skill.mkdir(parents=True)
+    (_broken_skill / "SKILL.md").write_text("no frontmatter here at all", encoding="utf-8")
+
+    _fake_home = _sd_root / "fake_home"
+    _user_skill = _fake_home / ".agents" / "skills" / "demo-skill"
+    _user_skill.mkdir(parents=True)
+    (_user_skill / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: user version should lose\n---\n", encoding="utf-8")
+    with _mock.patch.object(_skill_discovery.Path, "home", return_value=_fake_home):
+        _dedup_discovery = _skill_discovery.discover_installed_skills(_sd_root)
+    _dedup_skill = next((s for s in _dedup_discovery["skills"] if s.name == "demo-skill"), None)
+    check("skill_discovery: project skill thắng user skill cùng tên",
+          _dedup_skill is not None and _dedup_skill.source == "project" and "win" in _dedup_skill.description,
+          str(_dedup_discovery))
+    check("skill_discovery: SKILL.md thiếu frontmatter không crash discovery",
+          len(_dedup_discovery["skills"]) == 2,
+          str(_dedup_discovery))
+
+    _empty_root = _sd_root / "empty_project"
+    _empty_root.mkdir()
+    _empty_home = _sd_root / "empty_home"
+    _empty_home.mkdir()
+    with _mock.patch.object(_skill_discovery.Path, "home", return_value=_empty_home):
+        _empty_reco = _skill_discovery.recommend_installed_skills("build a dashboard", _empty_root)
+    check("skill_discovery: không skill nào cài (project lẫn user) fallback no_skills_installed",
+          _empty_reco["status"] == "no_skills_installed",
+          str(_empty_reco))
+
+    with _mock.patch.object(_skill_discovery.Path, "home", return_value=_empty_home):
+        _unrelated_reco = _skill_discovery.recommend_installed_skills("fix a database migration script", _sd_root)
+    check("skill_discovery: task không liên quan UI (chỉ trùng 1 từ) trả no_match, không false-positive",
+          _unrelated_reco["status"] == "no_match",
+          str(_unrelated_reco))
+
+    _accented_skill = _sd_root / ".agents" / "skills" / "accented-noise-skill"
+    _accented_skill.mkdir(parents=True)
+    (_accented_skill / "SKILL.md").write_text(
+        "---\nname: accented-noise-skill\ndescription: "
+        "Không liên quan gì tới animation hay button, chỉ là mô tả tiếng Việt có dấu ngẫu nhiên.\n---\n",
+        encoding="utf-8")
+    with _mock.patch.object(_skill_discovery.Path, "home", return_value=_empty_home):
+        _accented_reco = _skill_discovery.recommend_installed_skills(
+            "làm lại trang giá cho đẹp, đừng để nó giống kiểu AI tạo sẵn generic", _sd_root)
+    _accented_name = (_accented_reco.get("primary") or {}).get("name")
+    check("skill_discovery: tiếng Việt có dấu không tạo match rác từ mảnh ký tự vụn",
+          _accented_name != "accented-noise-skill",
+          str(_accented_reco))
+
+_impeccable_automation = _skill_discovery.detect_existing_automation(Path("."))
+check("skill_discovery: phát hiện Impeccable hook đã cài trong repo này",
+      any(item.get("name") == "impeccable" and item.get("status") == "installed_only"
+          for item in _impeccable_automation),
+      str(_impeccable_automation))
+
+hallmark_preflight_smoke = asyncio.run(mcp_server.call_tool("hallmark_bridge", {
+    "action": "preflight",
+    "task": "build a pricing page",
+    "files": ["src/app/pricing/page.tsx"],
+}))
+hallmark_preflight_json = json.loads(hallmark_preflight_smoke[0].text)
+check("hallmark_bridge preflight exposes needs_theme_bootstrap",
+      "needs_theme_bootstrap" in hallmark_preflight_json.get("preflight", {}),
+      str(hallmark_preflight_json))
+check("hallmark_bridge preflight recommends mockup-first for new full-page build",
+      hallmark_preflight_json.get("preflight", {}).get("mockup_first_recommended") is True,
+      str(hallmark_preflight_json))
+hallmark_audit_plan_smoke = asyncio.run(mcp_server.call_tool("hallmark_bridge", {
+    "action": "audit_plan",
+    "task": "build a pricing page",
+    "files": ["src/app/pricing/page.tsx"],
+}))
+hallmark_audit_plan_json = json.loads(hallmark_audit_plan_smoke[0].text)
+check("hallmark_bridge audit_plan includes mockup-first bullet",
+      any("mockup" in step.lower() for step in hallmark_audit_plan_json.get("audit_plan", [])),
+      str(hallmark_audit_plan_json))
 from tools.integrations import agent_guidance_for_task
 advisor_guidance = agent_guidance_for_task(
     "build a new onboarding dashboard UX",

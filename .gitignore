@@ -38,3 +38,13 @@ venv/
 .venv/
 dist/
 build/
+
+# Local design-tool runtime state (regenerated on use, not source).
+.hallmark/
+.impeccable/
+
+# Personal planning notes and unrelated personal docs -- not part of the public harness.
+tasks/
+huong-dan-ai-excel-email.html
+assets/chatgpt-excel-flow.svg
+assets/claude-excel-addin-flow.svg

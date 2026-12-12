@@ -80,6 +80,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "integration_router": ("tools.integrations", "integration_router"),
     "speckit_bridge": ("tools.integrations", "speckit_bridge"),
     "ui_skill_router": ("tools.integrations", "ui_skill_router"),
+    "rewrite_task_for_routing": ("tools.integrations", "rewrite_task_for_routing"),
+    "skill_council": ("tools.integrations", "skill_council"),
     "adapter_parity_doctor": ("tools.ops", "adapter_parity_doctor"),
     "agent_adapters": ("tools.ops", "agent_adapters"),
     "ask_codebase_health": ("tools.ops", "ask_codebase_health"),

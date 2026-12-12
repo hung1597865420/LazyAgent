@@ -320,6 +320,11 @@ def market_research_advisor(
             ],
         },
         "handoff_to_agent": "Use these queries with web/official docs if profile allows research, then write a short sourced brief before spec/code.",
+        "research_execution_hint": (
+            "Do not write the brief from memory or assumptions. If a live web-search/fetch tool or a desktop/browser "
+            "automation tool is connected this session, use it to actually open or screenshot comparable products "
+            "and cite what was observed; otherwise say research could not be executed and ask before guessing."
+        ),
     }
 
 
@@ -604,7 +609,7 @@ def workflow_router(
             "P0",
             "UI files changed; route through compact UI skills before broad visual review.",
             [
-                "Select at most three UI checks: baseline, accessibility, motion, metadata, or visual.",
+                "Select at most four UI checks: baseline, accessibility, motion-performance, motion-craft/easing, metadata, or visual.",
                 "Run Hallmark preflight before major UI edits and a11y/visual review after implementation.",
             ],
             ["ui_skill_route"],

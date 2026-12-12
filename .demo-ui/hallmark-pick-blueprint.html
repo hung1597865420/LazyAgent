@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hallmark mockup — Blueprint</title>
+<style>
+/* Hallmark · shape: mockup · genre: modern-minimal · theme: Blueprint (dealt 3/3) · job: sign up · draw: n/a
+ * hero: Stage · nav: edge-aligned · footer: none (hero-only mockup) · imagery: keylined register, no photograph · signature: the 3 tiers as elevations parted by one heavy line
+ * axes: mid/geometric-sans/cyanotype · posture: drenched · contrast: pass · fold: pass · v2.0.0 */
+:root {
+  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px;
+  --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.25rem;
+  --text-display-s: clamp(2.25rem, 4vw + 0.5rem, 3.75rem); --text-display: clamp(2.75rem, 5vw + 1rem, 5.25rem);
+  --text-lead: clamp(1.125rem, 0.35vw + 1rem, 1.375rem);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --dur-long: 420ms;
+  --container: 1440px; --gutter: 64px;
+  --color-paper: oklch(35% 0.105 256); --color-paper-2: oklch(31% 0.10 257); --color-paper-3: oklch(26.5% 0.095 258);
+  --color-ink: oklch(97% 0.012 240); --color-ink-2: oklch(90% 0.025 242); --color-muted: oklch(80% 0.045 244);
+  --color-rule: oklch(93% 0.02 240 / 0.85); --color-rule-2: oklch(93% 0.02 240 / 0.32);
+  --color-accent: oklch(97% 0.012 240); --color-accent-ink: oklch(33% 0.105 256); --color-focus: oklch(97% 0.012 240);
+  --font-display: "Chakra Petch", ui-sans-serif, sans-serif; --font-body: "IBM Plex Sans", ui-sans-serif, sans-serif;
+  --font-outlier: "IBM Plex Mono", ui-monospace, monospace;
+  --radius-card: 0; --radius-pill: 0; --rule-hair: 1px; --rule-heavy: 2px;
+  --tracking-display: -0.012em; --display-weight: 600; --tick: 14px;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { overflow-x: clip; }
+body { margin: 0; background: var(--color-paper); color: var(--color-ink); font-family: var(--font-body); font-size: var(--text-md); line-height: 1.55; }
+h1, h2 { margin: 0; text-transform: uppercase; font-family: var(--font-display); font-weight: var(--display-weight); letter-spacing: var(--tracking-display); line-height: 1.02; overflow-wrap: break-word; min-width: 0; text-wrap: balance; max-width: 20ch; font-size: var(--text-display); }
+.lead { font-size: var(--text-lead); line-height: 1.45; max-width: 46ch; color: var(--color-ink-2); margin: 0; }
+.container { width: 100%; max-width: var(--container); margin-inline: auto; padding-inline: var(--gutter); }
+:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+a { color: inherit; }
+nav.bar { height: 72px; display: flex; align-items: center; justify-content: space-between; border-bottom: var(--rule-hair) solid var(--color-rule); }
+.word { font-family: var(--font-display); font-weight: 600; letter-spacing: -0.01em; text-transform: uppercase; font-size: var(--text-sm); }
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 var(--space-lg); border: var(--rule-hair) solid var(--color-rule); border-radius: 0; background: transparent; color: var(--color-ink); font-weight: 500; text-decoration: none; }
+.btn--primary { background: var(--color-ink); border-color: var(--color-ink); color: var(--color-accent-ink); }
+.hero { min-height: calc(100dvh - 72px); display: grid; grid-template-columns: 5fr 7fr; gap: var(--space-2xl); align-items: center; padding-block: var(--space-3xl); }
+.hero-text { display: flex; flex-direction: column; gap: var(--space-lg); }
+.hero-actions { display: flex; align-items: center; gap: var(--space-lg); flex-wrap: wrap; }
+code.install { font-family: var(--font-outlier); font-size: var(--text-sm); color: var(--color-ink-2); border: var(--rule-hair) solid var(--color-rule); padding: var(--space-xs) var(--space-md); }
+.register { border: var(--rule-hair) solid var(--color-rule); min-height: 60vh; }
+.register-row { display: grid; grid-template-columns: 56px 1fr 1fr 1fr; }
+.register-row + .register-row { border-top: var(--rule-hair) solid var(--color-rule); }
+.register-row.head { border-bottom: var(--rule-heavy) solid var(--color-rule); }
+.register-cell { padding: var(--space-md) var(--space-lg); border-left: var(--rule-hair) solid var(--color-rule-2); }
+.register-cell:first-child { border-left: 0; }
+.register-row.head .register-cell { font-family: var(--font-outlier); font-size: var(--text-sm); color: var(--color-muted); }
+.stage-num { font-family: var(--font-outlier); font-weight: 500; color: var(--color-muted); }
+.tier-name { font-family: var(--font-display); font-weight: 600; text-transform: uppercase; font-size: var(--text-sm); letter-spacing: -0.01em; }
+.tier-price { font-family: var(--font-outlier); font-size: var(--text-lg); }
+@media (max-width: 60rem) { .hero { grid-template-columns: 1fr; } .register-row { grid-template-columns: 40px 1fr 1fr 1fr; } }
+</style>
+</head>
+<body>
+<header class="container">
+  <nav class="bar">
+    <a href="#" class="word">Agent Harness</a>
+    <a href="#" class="btn" style="min-height:40px;padding:0 var(--space-md)">Start free</a>
+  </nav>
+</header>
+<main class="container hero">
+  <div class="hero-text">
+    <h1>Route your coding agent through review.</h1>
+    <p class="lead">12 models, 160+ tools, one local MCP server. Free to start.</p>
+    <div class="hero-actions">
+      <a href="#" class="btn btn--primary">Start free</a>
+      <code class="install">npx agent-harness install</code>
+    </div>
+  </div>
+  <div class="register" aria-label="Tier register, 3 stages">
+    <div class="register-row head">
+      <div class="register-cell">stage</div>
+      <div class="register-cell">tier</div>
+      <div class="register-cell">issues</div>
+      <div class="register-cell">price</div>
+    </div>
+    <div class="register-row">
+      <div class="register-cell stage-num">01</div>
+      <div class="register-cell tier-name">Solo</div>
+      <div class="register-cell">160+ tools, 0 cloud telemetry</div>
+      <div class="register-cell tier-price">$0</div>
+    </div>
+    <div class="register-row">
+      <div class="register-cell stage-num">02</div>
+      <div class="register-cell tier-name">Team</div>
+      <div class="register-cell">panel_review quorum, 7 profiles</div>
+      <div class="register-cell tier-price">$29/seat</div>
+    </div>
+    <div class="register-row">
+      <div class="register-cell stage-num">03</div>
+      <div class="register-cell tier-name">Studio</div>
+      <div class="register-cell">12-model routing, release gates</div>
+      <div class="register-cell tier-price">custom</div>
+    </div>
+  </div>
+</main>
+</body>
+</html>

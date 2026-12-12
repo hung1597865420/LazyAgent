@@ -56,6 +56,8 @@ LIFECYCLE_PHASES: dict[str, dict[str, Any]] = {
             "preflight_trigger", "workflow_router", "integration_router",
             "scope_contract",
             "ba_discovery", "market_research_advisor",
+            "rewrite_task_for_routing",
+            "skill_council",
             "ui_skill_router", "hallmark_bridge", "speckit_bridge",
             "bug_repro_guard", "graph_minimal_context", "semantic_search",
             "ask_codebase_health", "index_codebase", "ask_codebase", "consult",

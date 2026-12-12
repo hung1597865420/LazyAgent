@@ -773,6 +773,7 @@
       <div class="card" style="margin-bottom:20px">
         <div class="card-title">🎯 <span data-i18n="card-task-input">Task Input</span> <span style="font-size:0.75rem;color:var(--text3);font-weight:normal;" data-i18n="card-task-input-sub">· gửi cho Manager Agent</span></div>
         <textarea id="task-input" data-i18n-ph="placeholder-task-input" placeholder="Mô tả coding task... (VN/EN đều được)&#10;&#10;VD: Viết một REST API bằng FastAPI có CRUD cho Users, với authentication JWT và rate limiting." spellcheck="false"></textarea>
+        <input id="api-key-input" type="password" autocomplete="off" placeholder="HARNESS_API_KEY (chỉ lưu session trình duyệt này)" style="width:100%;margin-top:10px;padding:10px 12px;border:1px solid var(--border2);border-radius:var(--radius-sm);background:rgba(0,0,0,.2);color:var(--text);font-family:'JetBrains Mono',monospace;font-size:.78rem;">
  
         <div class="quick-prompts">
           <button class="quick-btn" onclick="setPrompt('Implement a FastAPI REST API with JWT auth, CRUD for users and posts, SQLAlchemy ORM, Alembic migrations, Redis caching, rate limiting.')">FastAPI + JWT</button>
@@ -1587,6 +1588,14 @@ document.addEventListener('DOMContentLoaded', () => {
   loadHistory();
   loadWikiPages();
   loadFinOpsStats();
+  const apiKeyInput = document.getElementById('api-key-input');
+  apiKeyInput.value = sessionStorage.getItem('harnessApiKey') || '';
+  apiKeyInput.addEventListener('input', () => sessionStorage.setItem('harnessApiKey', apiKeyInput.value));
+  const jarvisDraft = localStorage.getItem('jarvisTaskDraft');
+  if (jarvisDraft) {
+    setPrompt(jarvisDraft);
+    localStorage.removeItem('jarvisTaskDraft');
+  }
 });
 
 async function loadModels() {
@@ -1814,9 +1823,10 @@ async function runPipeline() {
   addLog('start', '🚀 Starting pipeline...');
 
   try {
+    const apiKey = sessionStorage.getItem('harnessApiKey') || '';
     const resp = await fetch(`${API}/api/run/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(apiKey ? { 'X-API-Key': apiKey } : {}) },
       body: JSON.stringify({ task }),
     });
 

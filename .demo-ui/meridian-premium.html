@@ -1,0 +1,186 @@
+<title>Meridian — ethereal</title>
+<meta name="claude:search" content="High-end Ethereal Glass SaaS landing page for Meridian, a time-tracking and invoicing tool for freelance consultants. Deep OLED black, radial mesh gradient glow, double-bezel glass cards, asymmetrical bento grid, fluid island nav, magnetic button hover, staggered scroll reveal.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #050505; --panel: #ffffff0d; --panel-core: #0d0d10;
+  --hair: #ffffff1a; --hair-soft: #ffffff0f;
+  --fg: #F3F3F5; --fg-dim: #9a9aa3;
+  --violet: #8b7bff; --emerald: #38e8b0;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg);
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  position: relative; overflow-x: hidden;
+}
+body::before {
+  content:""; position:fixed; inset:0; z-index:-1; pointer-events:none;
+  background:
+    radial-gradient(640px 420px at 18% 12%, color-mix(in srgb, var(--violet) 22%, transparent), transparent 70%),
+    radial-gradient(560px 420px at 86% 30%, color-mix(in srgb, var(--emerald) 16%, transparent), transparent 70%);
+}
+.wrap { max-width: 1160px; margin:0 auto; padding-left:max(20px, env(safe-area-inset-left,0px)); padding-right:max(20px, env(safe-area-inset-right,0px)); }
+h1,h2,h3 { font-family:'Space Grotesk', sans-serif; letter-spacing:-0.02em; text-wrap:balance; }
+
+.nav-island-row { position:sticky; top:env(safe-area-inset-top,0px); z-index:30; padding-top:16px; display:flex; justify-content:center; }
+.nav-island {
+  display:flex; align-items:center; gap:28px; padding:10px 10px 10px 22px;
+  background: color-mix(in srgb, #0d0d10 72%, transparent); backdrop-filter: blur(20px);
+  border:1px solid var(--hair); border-radius:9999px; font-size:13.5px;
+}
+.nav-island .logo { font-weight:600; font-size:14px; }
+.nav-island .links { display:flex; gap:22px; color:var(--fg-dim); }
+.nav-island .links a { color:inherit; text-decoration:none; }
+.nav-island .links a:hover { color:var(--fg); }
+@media (max-width:640px){ .nav-island .links { display:none; } }
+
+.btn-isle {
+  display:inline-flex; align-items:center; gap:10px; background:#F3F3F5; color:#0b0b0d;
+  border:none; border-radius:9999px; padding:8px 8px 8px 18px; font:inherit; font-weight:600; font-size:13.5px; cursor:pointer;
+  transition: transform .5s cubic-bezier(.32,.72,0,1);
+}
+.btn-isle .isle-icon {
+  width:28px; height:28px; border-radius:9999px; background:#0000000f; display:flex; align-items:center; justify-content:center;
+  transition: transform .5s cubic-bezier(.32,.72,0,1);
+}
+.btn-isle:hover .isle-icon { transform: translate(2px,-1px) scale(1.05); }
+.btn-isle:active { transform: scale(.98); }
+
+header.wrap { padding-top:96px; padding-bottom:40px; max-width:880px; }
+.eyebrow { display:inline-flex; align-items:center; gap:8px; border-radius:9999px; padding:6px 14px; font-size:10.5px; text-transform:uppercase; letter-spacing:.18em; color:var(--fg-dim); border:1px solid var(--hair); margin-bottom:28px; }
+.eyebrow::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--emerald); }
+h1 { font-size:clamp(2.6rem, 6vw, 4.4rem); line-height:1.02; font-weight:600; margin:0 0 22px; }
+h1 .accent { background:linear-gradient(90deg, var(--violet), var(--emerald)); -webkit-background-clip:text; background-clip:text; color:transparent; }
+.sub { font-size:17px; line-height:1.6; color:var(--fg-dim); max-width:520px; margin:0 0 34px; }
+.hero-actions { display:flex; gap:18px; align-items:center; flex-wrap:wrap; }
+.link-ghost { font-size:14px; color:var(--fg-dim); text-decoration:none; border-bottom:1px solid var(--hair); padding-bottom:3px; }
+
+.bezel-outer { background:var(--panel); border:1px solid var(--hair); border-radius:2rem; padding:8px; }
+.bezel-core { background:var(--panel-core); border-radius:calc(2rem - 6px); box-shadow: inset 0 1px 1px rgba(255,255,255,0.08); }
+
+.mock { margin-top:56px; }
+.mock-head { display:flex; justify-content:space-between; padding:16px 22px; border-bottom:1px solid var(--hair-soft); font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--fg-dim); }
+.mock-body { padding:26px 22px 30px; display:grid; grid-template-columns:1.3fr 1fr; gap:22px; }
+.mock-label { font-size:11px; text-transform:uppercase; letter-spacing:.1em; color:var(--fg-dim); margin-bottom:4px; }
+.mock-client { font-size:19px; font-weight:600; margin-bottom:16px; }
+.mock-rows div { display:flex; justify-content:space-between; font-size:13.5px; padding:9px 0; border-top:1px solid var(--hair-soft); color:var(--fg-dim); }
+.mock-rows b { color:var(--fg); font-weight:600; }
+.mock-total { background:#ffffff08; border:1px solid var(--hair); border-radius:1.1rem; padding:20px; display:flex; flex-direction:column; justify-content:center; }
+.mock-total span { font-size:10.5px; text-transform:uppercase; letter-spacing:.12em; color:var(--fg-dim); margin-bottom:8px; }
+.mock-total b { font-size:28px; font-weight:600; }
+.mock-tag { margin-top:10px; display:inline-flex; width:max-content; font-size:10px; letter-spacing:.08em; text-transform:uppercase; padding:4px 10px; border-radius:9999px; background:color-mix(in srgb, var(--emerald) 18%, transparent); color:var(--emerald); }
+@media (max-width:720px){ .mock-body { grid-template-columns:1fr; } }
+
+section { padding-block: 88px; }
+.sec-head { max-width:620px; margin-bottom:40px; }
+.sec-head .eyebrow { background:none; }
+.sec-head h2 { font-size:clamp(1.7rem,3.4vw,2.4rem); margin:0 0 12px; }
+.sec-head p { color:var(--fg-dim); margin:0; font-size:15px; }
+
+.bento { display:grid; grid-template-columns:repeat(4, 1fr); gap:18px; }
+.bento .card { grid-column:span 2; }
+.bento .card.big { grid-column:span 2; grid-row:span 2; }
+.bento .card .bezel-core { padding:30px; height:100%; }
+.card-eyebrow { font-size:10.5px; text-transform:uppercase; letter-spacing:.14em; color:var(--fg-dim); margin-bottom:14px; }
+.card h3 { font-size:18px; font-weight:600; margin:0 0 10px; }
+.card p { font-size:14px; color:var(--fg-dim); line-height:1.6; margin:0; }
+.card {
+  opacity:0; transform:translateY(24px); filter:blur(6px);
+  transition: opacity .9s cubic-bezier(.32,.72,0,1), transform .9s cubic-bezier(.32,.72,0,1), filter .9s cubic-bezier(.32,.72,0,1);
+}
+.card.in { opacity:1; transform:translateY(0); filter:blur(0); }
+@media (max-width:860px){ .bento { grid-template-columns:1fr; } .bento .card, .bento .card.big { grid-column:span 1; grid-row:span 1; } }
+
+.cta-panel { text-align:center; }
+.cta-panel .bezel-core { padding: 64px 24px; }
+.cta-panel h2 { font-size:clamp(1.9rem,4.4vw,2.8rem); margin:0 0 14px; }
+.cta-panel p { color:var(--fg-dim); margin:0 0 28px; }
+
+footer.wrap { display:flex; justify-content:space-between; padding-block:30px; font-size:13px; color:var(--fg-dim); border-top:1px solid var(--hair-soft); }
+</style>
+
+<div class="nav-island-row">
+  <div class="nav-island wrap" style="max-width:max-content;">
+    <span class="logo">Meridian</span>
+    <span class="links"><a href="#features">Features</a><a href="#cta-top">Pricing</a><a href="#cta-top">Log in</a></span>
+    <button class="btn-isle" type="button" onclick="document.getElementById('cta-top').scrollIntoView({behavior:'smooth'})">Start trial<span class="isle-icon">↗</span></button>
+  </div>
+</div>
+
+<header class="wrap">
+  <span class="eyebrow">Built for independent consultants</span>
+  <h1>Track every billable hour.<br>Invoice without <span class="accent">the spreadsheet.</span></h1>
+  <p class="sub">Meridian times your work, applies the right rate per client, and turns the week into a sendable invoice — so the admin takes minutes, not an evening.</p>
+  <div class="hero-actions">
+    <button class="btn-isle" type="button" id="cta-top">Start free trial<span class="isle-icon">↗</span></button>
+    <a class="link-ghost" href="#features">See how it works</a>
+  </div>
+
+  <div class="bezel-outer mock">
+    <div class="bezel-core">
+      <div class="mock-head"><span>Sample workspace</span><span>This week</span></div>
+      <div class="mock-body">
+        <div>
+          <div class="mock-label">Client</div>
+          <div class="mock-client">Reyes Design Studio</div>
+          <div class="mock-rows">
+            <div><span>Mon–Fri logged hours</span><b>32.5h</b></div>
+            <div><span>Contract rate</span><b>$145/hr</b></div>
+            <div><span>Unbilled sessions</span><b>6</b></div>
+          </div>
+        </div>
+        <div class="mock-total">
+          <span>Ready to invoice</span>
+          <b>$4,712.50</b>
+          <span class="mock-tag">Draft ready</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section class="wrap" id="features">
+  <div class="sec-head">
+    <span class="eyebrow">Features</span>
+    <h2>Four things, done precisely</h2>
+    <p>No dashboards you don't need — just the parts of running a freelance practice that are easy to let slide.</p>
+  </div>
+  <div class="bento">
+    <div class="card big"><div class="bezel-outer"><div class="bezel-core"><div class="card-eyebrow">Timekeeping</div><h3>A timer that lives where you work</h3><p>Start it from the browser extension or your phone's lock screen. Sessions round to the nearest 6 minutes automatically, matching standard billing increments.</p></div></div></div>
+    <div class="card"><div class="bezel-outer"><div class="bezel-core"><div class="card-eyebrow">Invoicing</div><h3>One click, hours to invoice</h3><p>Logged time becomes a branded PDF with your terms and a pay-by-card link. Overdue invoices get an automatic day-7 reminder.</p></div></div></div>
+    <div class="card"><div class="bezel-outer"><div class="bezel-core"><div class="card-eyebrow">Client rates</div><h3>Different terms per client</h3><p>Hourly, fixed project fee, or monthly retainer — billed the way you actually agreed.</p></div></div></div>
+    <div class="card"><div class="bezel-outer"><div class="bezel-core"><div class="card-eyebrow">Reports</div><h3>Know your realized rate</h3><p>Utilization and effective hourly rate by month, client, or project. Export to CSV anytime.</p></div></div></div>
+  </div>
+</section>
+
+<section class="wrap cta-panel">
+  <div class="bezel-outer"><div class="bezel-core">
+    <h2>Send your first invoice this week.</h2>
+    <p>Free for your first client. No card required to start.</p>
+    <button class="btn-isle" type="button" onclick="document.getElementById('cta-top').scrollIntoView({behavior:'smooth'})">Start free trial<span class="isle-icon">↗</span></button>
+  </div></div>
+</section>
+
+<footer class="wrap">
+  <span>Meridian</span>
+  <span>&copy; 2026</span>
+</footer>
+
+<script>
+(function(){
+  try {
+    var io = new IntersectionObserver(function(entries){
+      entries.forEach(function(e, i){
+        if (e.isIntersecting) { setTimeout(function(){ e.target.classList.add('in'); }, i * 90); io.unobserve(e.target); }
+      });
+    }, { threshold: 0.15 });
+    document.querySelectorAll('.card').forEach(function(c){ io.observe(c); });
+  } catch (err) {
+    document.querySelectorAll('.card').forEach(function(c){ c.classList.add('in'); });
+  }
+})();
+</script>

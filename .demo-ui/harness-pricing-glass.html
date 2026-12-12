@@ -1,0 +1,198 @@
+<title>Ethereal glass pricing</title>
+<meta name="claude:search" content="Dark ethereal-glass pricing page for Agent Harness, a local multi-model coding router. Three tiers (Solo, Team, Studio) in an asymmetrical bento layout with double-bezel glass cards, purple/emerald glow, Space Grotesk and Plus Jakarta Sans type. Resembles an Awwwards-tier SaaS pricing page.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap">
+<style>
+  /* Layout: hero -> asymmetrical bento of 3 pricing cards (Studio spans tall) -> feature strip -> FAQ */
+  :root{
+    --bg:#050505; --surface:#0d0d10; --card:#111114; --line:rgba(255,255,255,.08);
+    --fg:#ededf0; --muted:#a8a8b2; --accent:#9b8cfb; --accent2:#34d399;
+    --font-d:'Space Grotesk',system-ui,sans-serif; --font-b:'Plus Jakarta Sans',system-ui,sans-serif;
+    color-scheme: dark;
+  }
+  *{box-sizing:border-box}
+  body{background:var(--bg);color:var(--fg);font-family:var(--font-b);margin:0;line-height:1.55;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1120px;margin:0 auto;padding-inline:max(20px,env(safe-area-inset-left,0px)) max(20px,env(safe-area-inset-right,0px))}
+  a{color:inherit}
+  h1,h2,h3{font-family:var(--font-d);font-weight:600;letter-spacing:-.02em;text-wrap:balance;margin:0}
+  .bg-glow{position:fixed;inset:0;z-index:-1;pointer-events:none;
+    background:
+      radial-gradient(44rem 30rem at 18% -6%, rgba(155,140,251,.16), transparent 60%),
+      radial-gradient(38rem 28rem at 92% 18%, rgba(52,211,153,.10), transparent 60%),
+      var(--bg);
+  }
+  nav{display:flex;align-items:center;justify-content:space-between;padding-block:22px}
+  .brand{display:flex;align-items:center;gap:10px;font-family:var(--font-d);font-weight:600;font-size:15px}
+  .brand svg{width:20px;height:20px}
+  .navlinks{display:flex;gap:28px;font-size:14px}
+  .navlinks a{text-decoration:none;color:rgba(237,237,240,.82);transition:color .5s cubic-bezier(.32,.72,0,1)}
+  .navlinks a:hover{color:var(--fg)}
+  .btn{display:inline-flex;align-items:center;gap:8px;padding:10px 10px 10px 18px;border-radius:999px;
+    font-size:14px;font-weight:500;text-decoration:none;border:1px solid var(--line);
+    transition:transform .5s cubic-bezier(.32,.72,0,1),background .5s cubic-bezier(.32,.72,0,1);}
+  .btn:active{transform:scale(.97)}
+  .btn-primary{background:var(--fg);color:#0a0a0c}
+  .btn-ghost{background:rgba(255,255,255,.03)}
+  .btn .ring{width:26px;height:26px;border-radius:999px;background:rgba(0,0,0,.08);display:flex;align-items:center;justify-content:center;
+    transition:transform .5s cubic-bezier(.32,.72,0,1)}
+  .btn-ghost .ring{background:rgba(255,255,255,.08)}
+  .btn:hover .ring{transform:translate(2px,-2px) scale(1.06)}
+
+  .hero{padding-block:clamp(48px,8vw,88px) 10px;text-align:center}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;padding:6px 14px;border-radius:999px;background:rgba(255,255,255,.04);
+    border:1px solid var(--line);font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);margin-bottom:22px}
+  .eyebrow i{width:6px;height:6px;border-radius:999px;background:var(--accent2)}
+  .hero h1{font-size:clamp(2.1rem,5.4vw,3.6rem);max-width:17ch;margin-inline:auto}
+  .hero p{max-width:46ch;margin:18px auto 0;color:var(--muted);font-size:1.02rem}
+  .toggle{display:inline-flex;margin-top:30px;padding:4px;border-radius:999px;background:rgba(255,255,255,.04);border:1px solid var(--line)}
+  .toggle button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:13px;padding:8px 18px;border-radius:999px;cursor:pointer;
+    transition:background .4s cubic-bezier(.32,.72,0,1),color .4s}
+  .toggle button.on{background:var(--fg);color:#0a0a0c}
+
+  .bento{display:grid;grid-template-columns:repeat(12,1fr);gap:16px;padding-block:56px}
+  .shell{grid-column:span 4;padding:6px;border-radius:2rem;background:rgba(255,255,255,.035);border:1px solid var(--line)}
+  .shell.tall{grid-row:span 1}
+  .core{height:100%;border-radius:calc(2rem - 6px);background:var(--card);padding:30px 26px;display:flex;flex-direction:column;gap:18px;
+    box-shadow:inset 0 1px 1px rgba(255,255,255,.06);position:relative;overflow:hidden}
+  .shell.featured{background:linear-gradient(160deg,rgba(155,140,251,.35),rgba(52,211,153,.12))}
+  .shell.featured .core{background:#121018}
+  .tier-name{font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+  .tier-name b{color:var(--fg);font-weight:600}
+  .price{display:flex;align-items:baseline;gap:6px;font-family:var(--font-d)}
+  .price .num{font-size:2.6rem;font-weight:600}
+  .price .per{color:var(--muted);font-size:13px}
+  .tier-desc{color:var(--muted);font-size:14px;max-width:30ch}
+  .feat{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:11px;font-size:14px}
+  .feat li{display:flex;gap:10px;align-items:flex-start}
+  .feat svg{width:16px;height:16px;flex:none;margin-top:2px;color:var(--accent2)}
+  .feat .dim{color:var(--muted)}
+  .cta{margin-top:auto}
+
+  .strip{padding-block:40px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+  .strip-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:28px;text-align:center}
+  .strip-grid .n{font-family:var(--font-d);font-size:1.8rem;font-weight:600}
+  .strip-grid .l{color:var(--muted);font-size:12.5px;margin-top:4px}
+
+  .faq{padding-block:70px;max-width:680px;margin-inline:auto}
+  .faq h2{text-align:center;font-size:1.6rem;margin-bottom:34px}
+  .q{border-bottom:1px solid var(--line)}
+  .q button{all:unset;display:flex;width:100%;justify-content:space-between;align-items:center;padding-block:20px;cursor:pointer;font-size:15px;font-weight:500}
+  .q .plus{transition:transform .4s cubic-bezier(.32,.72,0,1);color:var(--muted)}
+  .q[open] .plus{transform:rotate(45deg)}
+  .q p{margin:0 0 20px;color:var(--muted);font-size:14px;max-width:56ch}
+
+  footer{padding-block:40px;color:var(--muted);font-size:13px;display:flex;justify-content:space-between;border-top:1px solid var(--line)}
+
+  .reveal{opacity:0;transform:translateY(18px);filter:blur(6px);transition:opacity .8s cubic-bezier(.16,1,.3,1),transform .8s cubic-bezier(.16,1,.3,1),filter .8s}
+  .reveal.in{opacity:1;transform:none;filter:blur(0)}
+  @media (prefers-reduced-motion:reduce){ .reveal{transition:none;opacity:1;transform:none;filter:none} }
+
+  @media (max-width:760px){
+    .bento{grid-template-columns:1fr}
+    .shell{grid-column:1}
+    .strip-grid{grid-template-columns:repeat(2,1fr);gap:22px}
+    .navlinks{display:none}
+    footer{flex-direction:column;gap:8px}
+  }
+</style>
+<div class="bg-glow"></div>
+<div class="wrap">
+  <nav>
+    <div class="brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/></svg>
+      Agent Harness
+    </div>
+    <div class="navlinks">
+      <a href="#pricing">Pricing</a><a href="#faq">FAQ</a><a href="#">Docs</a>
+    </div>
+    <a class="btn btn-primary" href="#pricing"><span>Get started</span><span class="ring"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M7 17L17 7M9 7h8v8"/></svg></span></a>
+  </nav>
+
+  <section class="hero reveal">
+    <span class="eyebrow"><i></i>12-model router, one MCP server</span>
+    <h1>Pricing that scales with how many agents you run</h1>
+    <p>One local harness in front of 9Router. Pick a tier by how much review, routing and FinOps visibility your team needs — not by seat theatre.</p>
+    <div class="toggle" role="tablist" aria-label="Billing period">
+      <button class="on" type="button">Monthly</button>
+      <button type="button">Yearly &minus; 2 months free</button>
+    </div>
+  </section>
+
+  <section class="bento" id="pricing">
+    <div class="shell reveal" style="transition-delay:.05s">
+      <div class="core">
+        <div class="tier-name"><b>Solo</b></div>
+        <div class="price"><span class="num">$0</span><span class="per">/ local, forever</span></div>
+        <p class="tier-desc">One developer, one machine. Every static tool runs offline.</p>
+        <ul class="feat">
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>1 model route via 9Router</li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>consult, suggest_fix, quick_task</li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>Local JSONL lesson ledger</li>
+          <li class="dim"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>No panel_review quorum</li>
+        </ul>
+        <div class="cta"><a class="btn btn-ghost" href="#" style="width:100%;justify-content:center"><span>Install locally</span></a></div>
+      </div>
+    </div>
+
+    <div class="shell featured reveal" style="transition-delay:.15s">
+      <div class="core">
+        <div class="tier-name"><b>Team</b></div>
+        <div class="price"><span class="num">$29</span><span class="per">/ seat / mo</span></div>
+        <p class="tier-desc">Shared router pool and a 3-way review quorum for every merge.</p>
+        <ul class="feat">
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>Full 12-model 9Router pool</li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>panel_review 3-reviewer quorum</li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>Shared lesson ledger + FinOps dashboard</li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>goal_autopilot multi-step runs</li>
+        </ul>
+        <div class="cta"><a class="btn btn-primary" href="#" style="width:100%;justify-content:center"><span>Start Team trial</span></a></div>
+      </div>
+    </div>
+
+    <div class="shell reveal" style="transition-delay:.25s">
+      <div class="core">
+        <div class="tier-name"><b>Studio</b></div>
+        <div class="price"><span class="num">Custom</span><span class="per">/ dedicated capacity</span></div>
+        <p class="tier-desc">Release gates and audit-grade evidence for regulated teams.</p>
+        <ul class="feat">
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>Dedicated 9Router capacity</li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>prod_readiness_gate release orchestration</li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>Provenance + evidence ledgers</li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>SSO + dedicated support channel</li>
+        </ul>
+        <div class="cta"><a class="btn btn-ghost" href="#" style="width:100%;justify-content:center"><span>Talk to us</span></a></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="strip reveal">
+    <div class="strip-grid">
+      <div><div class="n">160+</div><div class="l">MCP tools exposed</div></div>
+      <div><div class="n">12</div><div class="l">models behind 9Router</div></div>
+      <div><div class="n">0</div><div class="l">cloud telemetry calls</div></div>
+      <div><div class="n">7</div><div class="l">Auto-Pilot profiles</div></div>
+    </div>
+  </section>
+
+  <section class="faq reveal" id="faq">
+    <h2>Questions teams actually ask</h2>
+    <details class="q" open><summary><span>Does Solo really not phone home?</span><span class="plus">+</span></summary><p>Correct — Solo keeps every ledger (lessons, coverage, evidence) in local JSONL files. Nothing leaves the machine unless you configure a 9Router endpoint yourself.</p></details>
+    <details class="q"><summary><span>What changes at the Team tier besides price?</span><span class="plus">+</span></summary><p>panel_review runs a real 3-reviewer quorum instead of a single pass, and the lesson/FinOps ledgers become shared across the team's sessions instead of per-machine.</p></details>
+    <details class="q"><summary><span>Can we run Studio on our own infrastructure?</span><span class="plus">+</span></summary><p>Yes — Studio is sized around a dedicated 9Router deployment you control, with the harness itself staying a local process on each developer's machine.</p></details>
+  </section>
+
+  <footer>
+    <span>&copy; Agent Harness</span>
+    <span>Built on 9Router</span>
+  </footer>
+</div>
+<script>
+  try{
+    const toggles=document.querySelectorAll('.toggle button');
+    toggles.forEach(b=>b.addEventListener('click',()=>{toggles.forEach(x=>x.classList.remove('on'));b.classList.add('on')}));
+  }catch(e){}
+  try{
+    const io=new IntersectionObserver((es)=>{es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}})},{threshold:.15});
+    document.querySelectorAll('.reveal').forEach(el=>io.observe(el));
+  }catch(e){ document.querySelectorAll('.reveal').forEach(el=>el.classList.add('in')); }
+</script>

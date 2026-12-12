@@ -1,0 +1,149 @@
+<title>Meridian — tactical</title>
+<meta name="claude:search" content="Dark industrial brutalist / tactical telemetry CRT terminal landing page for Meridian, a time-tracking and invoicing tool for freelance consultants. Monospace data readouts, hazard red accent, ASCII bracket framing, scanline texture, zero border radius.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #0A0A0A; --panel: #121212; --line: #333333;
+  --fg: #EAEAEA; --dim: #8A8A8A;
+  --red: #FF2A2A; --red-deep: #E61919;
+  --green: #4AF626;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg);
+  font-family: 'JetBrains Mono', monospace;
+  position: relative;
+}
+body::after {
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 50;
+  background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(255,255,255,0.025) 2px, rgba(255,255,255,0.025) 4px);
+}
+.wrap { max-width: 1120px; margin: 0 auto; padding-left: max(20px, env(safe-area-inset-left,0px)); padding-right: max(20px, env(safe-area-inset-right,0px)); }
+a { color: inherit; }
+hr { border: none; border-top: 1px solid var(--line); margin: 0; }
+
+nav.wrap { display:flex; align-items:center; justify-content:space-between; padding-block:18px; border-bottom:1px solid var(--line); }
+.unit-id { font-weight:700; letter-spacing:.08em; font-size:14px; }
+.unit-id span { color: var(--red); }
+.navlinks { display:flex; gap:24px; align-items:center; font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); }
+.navlinks a { text-decoration:none; }
+.btn-tac {
+  background:none; border:1px solid var(--red); color:var(--red); font-family:inherit;
+  font-size:11px; text-transform:uppercase; letter-spacing:.1em; padding:9px 16px; cursor:pointer;
+  transition: background .15s linear, color .15s linear;
+}
+.btn-tac:hover { background:var(--red); color:#0A0A0A; }
+.btn-tac:active { transform: translateY(1px); }
+
+header.wrap { padding-block: 56px 40px; }
+.eyebrow-ascii { font-size:11px; letter-spacing:.1em; color:var(--dim); margin-bottom:22px; }
+.eyebrow-ascii b { color:var(--fg); }
+h1 {
+  font-family:'Archivo Black', sans-serif; text-transform:uppercase;
+  font-size: clamp(2.2rem, 7vw, 5rem); line-height:0.92; letter-spacing:-0.02em;
+  margin: 0 0 24px; max-width: 920px;
+}
+h1 .hl { color: var(--red); }
+.sub { font-size:13px; color:var(--dim); max-width:560px; line-height:1.6; margin:0 0 30px; }
+.hero-actions { display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+.link-plain { font-size:11px; text-transform:uppercase; letter-spacing:.08em; text-decoration:none; border-bottom:1px solid var(--line); padding-bottom:2px; }
+
+.tele { margin-top:52px; border:1px solid var(--line); background:var(--panel); }
+.tele-head { display:flex; justify-content:space-between; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); font-size:10px; letter-spacing:.1em; color:var(--dim); text-transform:uppercase; }
+.tele-head .dot { color: var(--green); }
+.tele-body { display:grid; grid-template-columns: 1.4fr 1fr; gap:1px; background:var(--line); }
+.tele-body > div { background:var(--panel); padding:22px; }
+.tele-label { font-size:10px; letter-spacing:.1em; color:var(--dim); text-transform:uppercase; margin-bottom:4px; }
+dl.tele-rows { margin:16px 0 0; }
+dl.tele-rows > div { display:flex; justify-content:space-between; font-size:12px; padding:8px 0; border-top:1px solid var(--line); }
+dl.tele-rows dt { color:var(--dim); }
+dl.tele-rows dd { margin:0; font-weight:500; }
+.tele-total { display:flex; flex-direction:column; justify-content:center; }
+.tele-total output { font-size:30px; font-weight:700; color:var(--fg); }
+.tele-total .status { margin-top:10px; font-size:10px; letter-spacing:.1em; color:var(--green); }
+@media (max-width:720px) { .tele-body { grid-template-columns: 1fr; } }
+
+section.wrap { padding-block:56px; border-bottom:1px solid var(--line); }
+.sec-head { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:28px; flex-wrap:wrap; gap:8px; }
+.sec-head h2 { font-family:'Archivo Black', sans-serif; text-transform:uppercase; font-size:clamp(1.4rem,3vw,2rem); letter-spacing:-0.01em; margin:0; }
+.sec-head .tag { font-size:10px; letter-spacing:.1em; color:var(--dim); text-transform:uppercase; }
+
+.grid-modules { display:grid; grid-template-columns:repeat(4,1fr); gap:1px; background:var(--line); border:1px solid var(--line); }
+.mod { background:var(--bg); padding:26px 22px; }
+.mod-id { font-size:10px; letter-spacing:.1em; color:var(--red); margin-bottom:14px; }
+.mod h3 { font-size:14px; text-transform:uppercase; letter-spacing:.03em; margin:0 0 10px; }
+.mod p { font-size:12px; color:var(--dim); line-height:1.6; margin:0; }
+@media (max-width:860px) { .grid-modules { grid-template-columns:repeat(2,1fr); } }
+@media (max-width:520px) { .grid-modules { grid-template-columns:1fr; } }
+
+.cta { text-align:left; padding-block:64px; }
+.cta h2 { font-family:'Archivo Black', sans-serif; text-transform:uppercase; font-size:clamp(1.8rem,5vw,3rem); line-height:1; margin:0 0 16px; max-width:720px; }
+.cta p { font-size:12px; color:var(--dim); margin:0 0 24px; }
+
+footer.wrap { display:flex; justify-content:space-between; padding-block:22px; font-size:10px; letter-spacing:.08em; color:var(--dim); text-transform:uppercase; }
+</style>
+
+<nav class="wrap">
+  <div class="unit-id">MERIDIAN <span>// OPS</span></div>
+  <div class="navlinks">
+    <a href="#modules">[ MODULES ]</a>
+    <a href="#pricing-tac">[ PRICING ]</a>
+    <button class="btn-tac" type="button" onclick="document.getElementById('cta-tac').scrollIntoView({behavior:'smooth'})">[ INITIATE TRIAL ]</button>
+  </div>
+</nav>
+
+<header class="wrap">
+  <div class="eyebrow-ascii">[ SYSTEM / <b>INDEPENDENT CONSULTANTS</b> ] &nbsp;&nbsp;UNIT REV 2.6</div>
+  <h1>TRACK EVERY<br>BILLABLE <span class="hl">HOUR.</span><br>INVOICE WITHOUT<br>THE SPREADSHEET.</h1>
+  <p class="sub">MERIDIAN LOGS TIME, APPLIES CLIENT RATE, OUTPUTS SENDABLE INVOICE. ADMIN CYCLE: MINUTES, NOT AN EVENING.</p>
+  <div class="hero-actions">
+    <button class="btn-tac" type="button" id="cta-tac-top" onclick="document.getElementById('cta-tac').scrollIntoView({behavior:'smooth'})">[ INITIATE TRIAL ]</button>
+    <a class="link-plain" href="#modules">&gt;&gt;&gt; VIEW MODULES</a>
+  </div>
+
+  <div class="tele">
+    <div class="tele-head"><span>CLIENT UNIT / TELEMETRY FEED</span><span><span class="dot">●</span> LIVE</span></div>
+    <div class="tele-body">
+      <div>
+        <div class="tele-label">UNIT / D-01 — REYES-DESIGN-STUDIO</div>
+        <dl class="tele-rows">
+          <div><dt>LOGGED HOURS (MON–FRI)</dt><dd><data value="32.5">32.5H</data></dd></div>
+          <div><dt>CONTRACT RATE</dt><dd><samp>$145/HR</samp></dd></div>
+          <div><dt>UNBILLED SESSIONS</dt><dd><samp>006</samp></dd></div>
+        </dl>
+      </div>
+      <div class="tele-total">
+        <div class="tele-label">READY TO INVOICE</div>
+        <output>$4,712.50</output>
+        <div class="status">STATUS: DRAFT READY</div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section class="wrap" id="modules">
+  <div class="sec-head">
+    <h2>Delivery Modules</h2>
+    <span class="tag">04 ACTIVE</span>
+  </div>
+  <div class="grid-modules">
+    <div class="mod"><div class="mod-id">MODULE 01</div><h3>Timekeeping</h3><p>Timer runs from the browser extension or lock-screen widget. Sessions auto-round to the nearest 6-minute increment.</p></div>
+    <div class="mod"><div class="mod-id">MODULE 02</div><h3>Invoicing</h3><p>Logged hours compile into a branded PDF with terms, due date, pay-by-card link. Day-7 reminder fires automatically.</p></div>
+    <div class="mod"><div class="mod-id">MODULE 03</div><h3>Client Rates</h3><p>Per-client config: hourly, fixed project fee, or monthly retainer. Billing matches the actual agreed terms.</p></div>
+    <div class="mod"><div class="mod-id">MODULE 04</div><h3>Reports</h3><p>Utilization and realized rate by month, client, or project. CSV export, no gatekeeping.</p></div>
+  </div>
+</section>
+
+<section class="wrap cta" id="pricing-tac">
+  <h2 id="cta-tac">SEND FIRST<br>INVOICE THIS WEEK.</h2>
+  <p>FREE FOR FIRST CLIENT UNIT. NO CARD REQUIRED.</p>
+  <button class="btn-tac" type="button" onclick="document.getElementById('cta-tac-top').scrollIntoView({behavior:'smooth'})">[ START TRIAL ]</button>
+</section>
+
+<footer class="wrap">
+  <span>MERIDIAN &reg;</span>
+  <span>&copy; 2026 // REV 2.6</span>
+</footer>

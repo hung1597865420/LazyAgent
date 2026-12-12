@@ -35,6 +35,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "hallmark_bridge": ("tools.integrations", "hallmark_bridge"),
     "integration_router": ("tools.integrations", "integration_router"),
     "ui_skill_router": ("tools.integrations", "ui_skill_router"),
+    "rewrite_task_for_routing": ("tools.integrations", "rewrite_task_for_routing"),
+    "skill_council": ("tools.integrations", "skill_council"),
     "speckit_bridge": ("tools.integrations", "speckit_bridge"),
     "workflow_router": ("tools.workflow", "workflow_router"),
     "ba_discovery": ("tools.workflow", "ba_discovery"),

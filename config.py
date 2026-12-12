@@ -45,33 +45,32 @@ def get_model_config() -> ModelConfig:
     def model_env(key: str, default: str) -> str:
         return (os.getenv(key, default) or "").strip() or default
 
-    codex_light = "cx/gpt-5.4-mini"
-    codex_code = "cx/gpt-5.5"
-    codex_review = "cx/gpt-5.5-review"
-    ag_light = "ag/gemini-3.5-flash-extra-low"
-    ag_manager = "ag/gemini-3.5-flash-low"
-    ag_code_alt = "ag/gemini-3-flash-agent"
-    ag_integrity = "ag/claude-opus-4-6-thinking(max)"
+    decision_tier = "ag/claude-sonnet-5-5"
+    light_tier = "cc/claude-haiku-5-5"
+    codex_code = "cx/gpt-5.6-terra"
+    codex_review = "cx/gpt-5.6-terra-review"
+    code_alt_tier = "cx/gpt-5.6-sol"
+    claude_integrity = "ag/claude-opus-5-5-high"
 
     return ModelConfig(
-        manager     = model_env("MODEL_MANAGER",     ag_manager),
-        synthesizer = model_env("MODEL_SYNTHESIZER", codex_light),
+        manager     = model_env("MODEL_MANAGER",     decision_tier),
+        synthesizer = model_env("MODEL_SYNTHESIZER", decision_tier),
         analyzer    = model_env("MODEL_ANALYZER",    codex_review),
         code_a      = model_env("MODEL_CODE_A",      codex_code),
-        code_b      = model_env("MODEL_CODE_B",      ag_code_alt),
+        code_b      = model_env("MODEL_CODE_B",      code_alt_tier),
         reviewer    = model_env("MODEL_REVIEWER",    codex_review),
         tester      = model_env("MODEL_TESTER",      codex_code),
         security    = model_env("MODEL_SECURITY",    codex_review),
-        integrity   = model_env("MODEL_INTEGRITY",   ag_integrity),
-        scanner     = model_env("MODEL_SCANNER",     codex_light),
+        integrity   = model_env("MODEL_INTEGRITY",   claude_integrity),
+        scanner     = model_env("MODEL_SCANNER",     light_tier),
         debugger    = model_env("MODEL_DEBUGGER",    codex_code),
-        worker      = model_env("MODEL_WORKER",      ag_light),
+        worker      = model_env("MODEL_WORKER",      light_tier),
     )
 
 
 # ── Spare deployments — fallback khi rate-limit dai dẳng ─────────────────────
-DEFAULT_SPARE_MODELS = "ag/gemini-3.5-flash-extra-low,ag/gemini-3.5-flash-low,cx/gpt-5.4-mini,cx/gpt-5.5,cx/gpt-5.5-review,cx/gpt-5.6-sol,cx/gpt-5.6-sol-review"
-DEFAULT_EXTRA_DEPLOYMENTS = "ag/gemini-3-flash-agent,ag/gemini-3.5-flash-low,ag/gemini-3.5-flash-extra-low,ag/claude-opus-4-6-thinking(max),cx/gpt-5.6-sol,cx/gpt-5.6-sol-review,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review,cx/gpt-5.6-luna,cx/gpt-5.6-luna-review,cx/gpt-5.5,cx/gpt-5.5-review,cx/gpt-5.4,cx/gpt-5.4-review,cx/gpt-5.4-mini"
+DEFAULT_SPARE_MODELS = "cx/gpt-5.6-terra,cx/gpt-5.6-terra-review,cx/gpt-5.6-sol,cx/gpt-5.6-sol-review,cx/gpt-5.6-luna,cx/gpt-5.6-luna-review,ag/claude-opus-5-5-high,ag/claude-sonnet-5-5,cc/claude-haiku-5-5"
+DEFAULT_EXTRA_DEPLOYMENTS = "ag/gemini-4-argon-high,ag/gemini-4-argon-medium,ag/gemini-4-argon-low,ag/gemini-3.8-flash-high,ag/gemini-3.8-flash-medium,ag/gemini-3.8-flash-low,ag/claude-opus-5-5-high,ag/claude-opus-5-5-medium,ag/claude-sonnet-5-5,cc/claude-haiku-5-5,cx/gpt-5.6-sol,cx/gpt-5.6-sol-review,cx/gpt-5.6-terra,cx/gpt-5.6-terra-review,cx/gpt-5.6-luna,cx/gpt-5.6-luna-review"
 
 
 def _csv_values(raw: str) -> list[str]:

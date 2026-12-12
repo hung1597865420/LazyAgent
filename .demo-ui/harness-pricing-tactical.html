@@ -1,0 +1,161 @@
+<title>Tactical deployment board</title>
+<meta name="claude:search" content="Dark tactical-telemetry pricing page for Agent Harness, a local multi-model coding router, styled as a CRT mission-control deployment spec sheet. Hazard-red accent on near-black, Archivo Black macro headers, JetBrains Mono data tables, ASCII bracket framing, scanline overlay, zero border-radius grid.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=JetBrains+Mono:wght@400;500;700&display=swap">
+<style>
+  /* Layout: blueprint grid -- macro header strip, 3-column deployment-tier readout, data table, ASCII footer */
+  :root{
+    --bg:#0a0a0a; --panel:#111111; --line:#2a2a2a; --fg:#eaeaea; --dim:#8f8f8f;
+    --red:#ff2e2e; --green:#4af626;
+    --font-d:'Archivo Black',system-ui,sans-serif; --font-m:'JetBrains Mono',ui-monospace,monospace;
+    color-scheme: dark;
+  }
+  *{box-sizing:border-box}
+  body{background:var(--bg);color:var(--fg);font-family:var(--font-m);margin:0;position:relative}
+  body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:5;
+    background:repeating-linear-gradient(0deg,transparent,transparent 2px,rgba(255,255,255,.018) 2px,rgba(255,255,255,.018) 4px)}
+  .wrap{max-width:1040px;margin:0 auto;padding-inline:max(18px,env(safe-area-inset-left,0px)) max(18px,env(safe-area-inset-right,0px))}
+  a{color:inherit}
+
+  .topline{display:flex;justify-content:space-between;align-items:center;padding-top:20px;padding-bottom:20px;border-bottom:2px solid var(--fg);
+    font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim)}
+  .topline b{color:var(--fg)}
+  .topline .live{display:flex;align-items:center;gap:7px}
+  .dot{width:7px;height:7px;background:var(--green);border-radius:50%;display:inline-block;animation:pulse 2s infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+  @media (prefers-reduced-motion:reduce){.dot{animation:none}}
+
+  .hero{padding-top:56px;padding-bottom:40px;border-bottom:1px solid var(--line)}
+  .hero h1{font-family:var(--font-d);text-transform:uppercase;letter-spacing:-.02em;line-height:.92;
+    font-size:clamp(2.2rem,7vw,4.4rem);margin:14px 0 0;max-width:14ch}
+  .hero p{font-family:var(--font-m);max-width:62ch;color:var(--dim);font-size:14px;margin-top:20px;line-height:1.7}
+  .hero .cmd{margin-top:20px;font-size:12.5px;color:var(--fg)}
+  .hero .cmd span{color:var(--green)}
+
+  .tiers{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);border:1px solid var(--line);margin-block:0}
+  .tier{background:var(--panel);padding:26px 22px;display:flex;flex-direction:column;gap:16px}
+  .tier.active{background:#161010;border-top:2px solid var(--red)}
+  .idx{font-size:12px;color:var(--dim);letter-spacing:.1em}
+  .tname{font-family:var(--font-d);text-transform:uppercase;font-size:1.3rem;letter-spacing:-.01em}
+  .tprice{font-size:1.6rem;font-variant-numeric:tabular-nums}
+  .tprice sub{font-size:11px;color:var(--dim)}
+  dl.spec{margin:0;display:flex;flex-direction:column;gap:9px;font-size:12px}
+  dl.spec div{display:flex;justify-content:space-between;gap:10px;border-bottom:1px dotted var(--line);padding-bottom:7px}
+  dl.spec dt{color:var(--dim)}
+  dl.spec dd{margin:0;text-align:right}
+  dl.spec dd.on{color:var(--green)}
+  dl.spec dd.off{color:var(--dim)}
+  .deploy{margin-top:auto;border:1px solid var(--fg);color:var(--fg);text-align:center;padding:11px;font-size:11px;
+    letter-spacing:.14em;text-transform:uppercase;text-decoration:none;transition:background .15s,color .15s}
+  .deploy:hover{background:var(--fg);color:var(--bg)}
+  .tier.active .deploy{border-color:var(--red);color:var(--red)}
+  .tier.active .deploy:hover{background:var(--red);color:#0a0a0a}
+
+  .readout{margin-block:46px;border:1px solid var(--line)}
+  .readout-head{display:flex;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line);
+    font-size:11px;letter-spacing:.12em;color:var(--dim);text-transform:uppercase}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th,td{padding:10px 16px;text-align:left;border-bottom:1px solid var(--line)}
+  th{color:var(--dim);font-weight:400;text-transform:uppercase;letter-spacing:.08em;font-size:12px}
+  td:not(:first-child),th:not(:first-child){text-align:center;font-variant-numeric:tabular-nums}
+  .y{color:var(--green)}
+  .n{color:var(--dim)}
+  .scroll{overflow-x:auto}
+
+  .faq{margin-block:46px}
+  .faq .label{font-size:11px;letter-spacing:.12em;color:var(--red);text-transform:uppercase;margin-bottom:16px}
+  .q{border-top:1px solid var(--line);padding-block:16px}
+  .q summary{cursor:pointer;list-style:none;display:flex;justify-content:space-between;font-size:13px}
+  .q summary::-webkit-details-marker{display:none}
+  .q p{color:var(--dim);font-size:14px;max-width:62ch;margin:12px 0 0;line-height:1.7}
+
+  footer{border-top:2px solid var(--fg);padding-block:16px;font-size:10.5px;letter-spacing:.1em;color:var(--dim);
+    display:flex;justify-content:space-between;text-transform:uppercase}
+
+  @media (max-width:760px){
+    .tiers{grid-template-columns:1fr}
+    table{font-size:11px}
+    th,td{padding:8px 10px}
+  }
+</style>
+<div class="wrap">
+  <div class="topline">
+    <span><b>AGENT HARNESS</b> /// DEPLOYMENT SPEC</span>
+    <span class="live"><span class="dot"></span> 9ROUTER POOL ONLINE</span>
+  </div>
+
+  <section class="hero">
+    <h1>SELECT YOUR DEPLOYMENT TIER</h1>
+    <p>One local MCP server, one 9Router pool of twelve models. Tier selects how much of the review and release machinery is armed &mdash; the binary does not change.</p>
+    <div class="cmd">&gt; <span>npx agent-harness install</span> &mdash;&mdash; local, no telemetry egress</div>
+  </section>
+
+  <div class="tiers">
+    <div class="tier">
+      <div class="idx">UNIT / 01</div>
+      <div class="tname">Solo</div>
+      <div class="tprice">$0 <sub>/ local</sub></div>
+      <dl class="spec">
+        <div><dt>Model routes</dt><dd>1</dd></div>
+        <div><dt>Review quorum</dt><dd class="off">&mdash;</dd></div>
+        <div><dt>FinOps readout</dt><dd class="off">&mdash;</dd></div>
+        <div><dt>Release gate</dt><dd class="off">&mdash;</dd></div>
+      </dl>
+      <a class="deploy" href="#">Deploy &gt;&gt;&gt;</a>
+    </div>
+    <div class="tier active">
+      <div class="idx">UNIT / 02 &middot; RECOMMENDED</div>
+      <div class="tname">Team</div>
+      <div class="tprice">$29 <sub>/ seat / mo</sub></div>
+      <dl class="spec">
+        <div><dt>Model routes</dt><dd class="on">12</dd></div>
+        <div><dt>Review quorum</dt><dd class="on">3-way</dd></div>
+        <div><dt>FinOps readout</dt><dd class="on">LIVE</dd></div>
+        <div><dt>Release gate</dt><dd class="off">&mdash;</dd></div>
+      </dl>
+      <a class="deploy" href="#">Deploy &gt;&gt;&gt;</a>
+    </div>
+    <div class="tier">
+      <div class="idx">UNIT / 03</div>
+      <div class="tname">Studio</div>
+      <div class="tprice">CSTM <sub>/ dedicated</sub></div>
+      <dl class="spec">
+        <div><dt>Model routes</dt><dd class="on">DEDICATED</dd></div>
+        <div><dt>Review quorum</dt><dd class="on">3 + synth</dd></div>
+        <div><dt>FinOps readout</dt><dd class="on">LIVE</dd></div>
+        <div><dt>Release gate</dt><dd class="on">ARMED</dd></div>
+      </dl>
+      <a class="deploy" href="#">Request &gt;&gt;&gt;</a>
+    </div>
+  </div>
+
+  <div class="readout">
+    <div class="readout-head"><span>Full spec // tier comparison</span><span>07 rows</span></div>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>Capability</th><th>Solo</th><th>Team</th><th>Studio</th></tr></thead>
+      <tbody>
+        <tr><td>9Router model routes</td><td>1</td><td>12</td><td>Dedicated</td></tr>
+        <tr><td>panel_review reviewers</td><td class="n">&mdash;</td><td>3</td><td>3 + synthesis</td></tr>
+        <tr><td>goal_autopilot runs</td><td class="n">&mdash;</td><td class="y">ON</td><td class="y">ON</td></tr>
+        <tr><td>FinOps cost dashboard</td><td class="n">&mdash;</td><td class="y">ON</td><td class="y">ON</td></tr>
+        <tr><td>prod_readiness_gate</td><td class="n">&mdash;</td><td class="n">&mdash;</td><td class="y">ON</td></tr>
+        <tr><td>Evidence ledger</td><td>Local</td><td>Shared</td><td>Audit-grade</td></tr>
+        <tr><td>SSO</td><td class="n">&mdash;</td><td class="n">&mdash;</td><td class="y">ON</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+
+  <section class="faq">
+    <div class="label">[ FAQ LOG ]</div>
+    <details class="q" open><summary><span>Does Solo transmit telemetry?</span><span>+</span></summary><p>Negative. Lesson, coverage and evidence ledgers write to local JSONL only. No outbound call unless a 9Router endpoint is configured by the operator.</p></details>
+    <details class="q"><summary><span>What arms at Team?</span><span>+</span></summary><p>panel_review runs a live three-reviewer quorum instead of a single pass; lesson and FinOps ledgers switch from per-machine to shared.</p></details>
+    <details class="q"><summary><span>Can Studio run on our own infra?</span><span>+</span></summary><p>Affirmative. Studio sizes around a dedicated 9Router deployment under operator control; the harness binary itself stays local per machine.</p></details>
+  </section>
+
+  <footer>
+    <span>(c) AGENT HARNESS</span>
+    <span>BUILT ON 9ROUTER</span>
+  </footer>
+</div>

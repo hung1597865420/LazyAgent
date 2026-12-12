@@ -832,8 +832,10 @@ async def list_tools() -> list[types.Tool]:
         types.Tool(
             name="ui_skill_router",
             description=(
-                "Static ibelick UI Skills router: selects at most 3 compact UI checklists "
-                "(ui-ux-advisor/baseline/a11y/motion/metadata/improve-ui) before heavy review."
+                "Static ibelick + emilkowalski-motion-craft UI Skills router: selects at most 4 compact UI checklists "
+                "(ui-ux-advisor/baseline/a11y/motion/metadata/improve-ui/motion-craft) before heavy review. Also scans "
+                "locally installed Skill-tool skills (SKILL.md files) and returns a best-fit installed_skill_route "
+                "recommendation, no LLM, falling back to the generic checklists when nothing installed matches."
             ),
             inputSchema={
                 "type": "object",
@@ -841,6 +843,45 @@ async def list_tools() -> list[types.Tool]:
                     "changed_files": _FILES_SCHEMA,
                     "task": {"type": "string"},
                 },
+            },
+        ),
+        types.Tool(
+            name="rewrite_task_for_routing",
+            description=(
+                "LLM rewrite of a raw task (non-English, typos, vague phrasing) into a short "
+                "keyword-rich English technical brief, to feed into ui_skill_router/hallmark_bridge "
+                "afterward as their `task` argument -- those routers only do literal English keyword "
+                "overlap and cannot understand other languages on their own. Only worth calling when "
+                "the task text is unclear or not already English; falls back to the original text "
+                "unchanged if the profile blocks LLM or the call fails."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string"},
+                },
+                "required": ["task"],
+            },
+        ),
+        types.Tool(
+            name="skill_council",
+            description=(
+                "Multi-model council (3 independent judges, 3 different 9Router models) that scores "
+                "candidate UI/design skills for a task with concrete pros/cons, then marks the top-rated "
+                "ones demo_required. Complements consult (single-model, cheaper) when the skill-pick "
+                "decision is worth a real quorum. Still only narrows candidates: each demo_required skill "
+                "needs exactly one demo built, and the user picks after seeing it -- this tool never "
+                "picks for the user. candidate_skills optional; auto-discovers from installed skills when "
+                "omitted (needs English task text -- call rewrite_task_for_routing first otherwise)."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string", "description": "Product/task brief the judges score candidates against."},
+                    "candidate_skills": {"type": "array", "items": {"type": "string"}, "description": "Installed skill names to judge. Auto-discovered from task text when omitted."},
+                    "max_demos": {"type": "integer", "description": "How many top-ranked skills to mark demo_required. Default 3."},
+                },
+                "required": ["task"],
             },
         ),
         types.Tool(
@@ -3181,6 +3222,23 @@ async def _execute_tool(name: str, arguments: dict) -> list[types.TextContent]:
             return _json_response(st.ui_skill_router(
                 task=args.get("task"),
                 changed_files=args.get("changed_files"),
+            ))
+
+        if name == "rewrite_task_for_routing":
+            return _json_response(await st.rewrite_task_for_routing(
+                task=args.get("task") or "",
+            ))
+
+        if name == "skill_council":
+            max_demos = args.get("max_demos")
+            try:
+                max_demos = int(max_demos) if max_demos is not None else 3
+            except (TypeError, ValueError):
+                return _json_response({"error": "invalid_argument", "detail": "max_demos must be an integer"})
+            return _json_response(await st.skill_council(
+                task=args.get("task") or "",
+                candidate_skills=args.get("candidate_skills"),
+                max_demos=max_demos,
             ))
 
         if name == "hallmark_bridge":

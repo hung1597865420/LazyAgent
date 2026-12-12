@@ -6,8 +6,11 @@ import json
 import os
 import posixpath
 import re
+import secrets
+import shutil
 import sqlite3
 import time as _time
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from urllib.parse import unquote
@@ -26,6 +29,25 @@ HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_his
 # In-memory store cho run history
 run_history: list[dict] = []
 _history_lock = asyncio.Lock()
+_second_brain_previews: dict[str, dict] = {}
+SECOND_BRAIN_PREVIEW_TTL_SECONDS = 900
+_background_worker_task: asyncio.Task | None = None
+_background_running: dict[str, asyncio.Task] = {}
+
+
+def _background_job_row(row: sqlite3.Row | None) -> dict | None:
+    if row is None:
+        return None
+    job = dict(row)
+    job["result"] = json.loads(job.pop("result_json") or "null")
+    return job
+
+
+def _background_db() -> sqlite3.Connection:
+    conn = sqlite3.connect(get_finops_db_path(), timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=30000")
+    return conn
 
 
 async def load_history():
@@ -109,6 +131,21 @@ def init_db():
         for name, ddl in {"expires_at": "REAL", "updated_at": "REAL"}.items():
             if name not in existing_cols:
                 cursor.execute(f"ALTER TABLE swarm_sessions ADD COLUMN {name} {ddl}")
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS background_jobs (
+            job_id TEXT PRIMARY KEY,
+            task TEXT NOT NULL,
+            state TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            started_at REAL,
+            finished_at REAL,
+            result_json TEXT,
+            error TEXT NOT NULL DEFAULT ''
+        )
+        """)
+        # A process exit cannot preserve an asyncio task. Retry its work after restart.
+        cursor.execute("UPDATE background_jobs SET state='queued', started_at=NULL "
+                       "WHERE state IN ('running', 'cancelling')")
         conn.commit()
         conn.close()
     except Exception as e:
@@ -117,9 +154,17 @@ def init_db():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global _background_worker_task
     await load_history()
     init_db()
-    yield
+    _background_worker_task = asyncio.create_task(_background_worker())
+    try:
+        yield
+    finally:
+        if _background_worker_task:
+            _background_worker_task.cancel()
+            await asyncio.gather(_background_worker_task, return_exceptions=True)
+            _background_worker_task = None
 
 
 app = FastAPI(title="Agent Harness API", lifespan=lifespan)
@@ -154,14 +199,137 @@ async def api_key_middleware(request: Request, call_next):
     ):
         return JSONResponse({"detail": "Invalid API path"}, status_code=400)
     normalized_path = posixpath.normpath(request.url.path)
-    protected = normalized_path.startswith(("/api/features", "/api/history", "/api/security", "/api/swarm", "/api/run"))
-    if expected_key and protected and request.headers.get("x-api-key") != expected_key:
+    protected = normalized_path.startswith(("/api/features", "/api/history", "/api/security", "/api/swarm", "/api/run", "/api/background"))
+    execution_path = normalized_path.startswith((
+        "/api/run", "/api/swarm", "/api/background", "/api/features/sandbox-run", "/api/features/chaos-tester",
+    ))
+    allow_unauthenticated_local_execution = os.getenv(
+        "HARNESS_ALLOW_UNAUTHENTICATED_LOCAL_EXECUTION", ""
+    ).lower() in {"1", "true", "yes"}
+    if execution_path and not expected_key and not allow_unauthenticated_local_execution:
+        return JSONResponse({"detail": "HARNESS_API_KEY is required for execution endpoints"}, status_code=503)
+    if expected_key and protected and not secrets.compare_digest(request.headers.get("x-api-key", ""), expected_key):
         return JSONResponse({"detail": "Unauthorized: invalid or missing X-API-Key"}, status_code=401)
     return await call_next(request)
 
 
 class TaskRequest(BaseModel):
     task: str
+
+
+class BackgroundJobRequest(TaskRequest):
+    task: str
+
+
+def _sanitize_nan(obj):
+    import math
+    if isinstance(obj, float):
+        return None if not math.isfinite(obj) else obj
+    if isinstance(obj, dict):
+        return {key: _sanitize_nan(value) for key, value in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [_sanitize_nan(value) for value in obj]
+    return obj
+
+
+def _queue_background_job(task: str) -> dict:
+    now = _time.time()
+    job = {
+        "job_id": f"job-{uuid.uuid4().hex[:12]}",
+        "task": task.strip(),
+        "state": "queued",
+        "created_at": now,
+        "started_at": None,
+        "finished_at": None,
+        "result": None,
+        "error": "",
+    }
+    if not job["task"]:
+        raise ValueError("Task is required")
+    if len(job["task"]) > 2000:
+        raise ValueError("Task must be 2000 characters or fewer")
+    with _background_db() as conn:
+        conn.execute(
+            "INSERT INTO background_jobs (job_id, task, state, created_at, error) VALUES (?, ?, ?, ?, ?)",
+            (job["job_id"], job["task"], job["state"], now, ""),
+        )
+    return job
+
+
+def _list_background_jobs(limit: int = 20) -> list[dict]:
+    with _background_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM background_jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+    return [_background_job_row(row) for row in rows]
+
+
+def _get_background_job(job_id: str) -> dict | None:
+    with _background_db() as conn:
+        row = conn.execute("SELECT * FROM background_jobs WHERE job_id=?", (job_id,)).fetchone()
+    return _background_job_row(row)
+
+
+def _claim_background_job() -> dict | None:
+    with _background_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT job_id FROM background_jobs WHERE state='queued' ORDER BY created_at LIMIT 1"
+        ).fetchone()
+        if row is None:
+            conn.commit()
+            return None
+        now = _time.time()
+        updated = conn.execute(
+            "UPDATE background_jobs SET state='running', started_at=? WHERE job_id=? AND state='queued'",
+            (now, row["job_id"]),
+        ).rowcount
+        conn.commit()
+    return _get_background_job(row["job_id"]) if updated else None
+
+
+async def _run_background_job(job: dict) -> None:
+    job_id = job["job_id"]
+    try:
+        result = await AgentHarness().run(job["task"])
+        payload = _sanitize_nan(result.model_dump(mode="json"))
+        with _background_db() as conn:
+            row = conn.execute("SELECT state FROM background_jobs WHERE job_id=?", (job_id,)).fetchone()
+            state = "cancelled" if row and row["state"] == "cancelling" else "completed"
+            conn.execute(
+                "UPDATE background_jobs SET state=?, finished_at=?, result_json=? WHERE job_id=?",
+                (state, _time.time(), json.dumps(payload, ensure_ascii=False) if state == "completed" else None, job_id),
+            )
+    except asyncio.CancelledError:
+        with _background_db() as conn:
+            conn.execute(
+                "UPDATE background_jobs SET state='cancelled', finished_at=? WHERE job_id=?",
+                (_time.time(), job_id),
+            )
+    except Exception as exc:
+        with _background_db() as conn:
+            conn.execute(
+                "UPDATE background_jobs SET state='failed', finished_at=?, error=? WHERE job_id=?",
+                (_time.time(), str(exc)[:2000], job_id),
+            )
+    finally:
+        _background_running.pop(job_id, None)
+
+
+async def _background_worker() -> None:
+    while True:
+        job = await asyncio.to_thread(_claim_background_job)
+        if job is None:
+            await asyncio.sleep(1)
+            continue
+        job_task = asyncio.create_task(_run_background_job(job))
+        _background_running[job["job_id"]] = job_task
+        try:
+            await job_task
+        except asyncio.CancelledError:
+            job_task.cancel()
+            await asyncio.gather(job_task, return_exceptions=True)
+            raise
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -183,6 +351,153 @@ async def get_history():
         return list(run_history[-20:])
 
 
+@app.get("/api/control-plane/status")
+async def get_control_plane_status():
+    """Return a small, secret-free status snapshot for the local dashboard."""
+    from tools.control_plane import control_plane_status
+
+    ledger = control_plane_status(limit=10)
+    knowledge = ledger.get("knowledge", {})
+    approvals = ledger.get("approvals", [])
+    coverage = ledger.get("coverage", [])
+    return {
+        "status": ledger.get("status", "unknown"),
+        "local_only": True,
+        "automation": "manual_approval_required",
+        "summary": {
+            "knowledge_records": int(knowledge.get("count", 0) or 0),
+            "approval_records": len(approvals) if isinstance(approvals, list) else 0,
+            "coverage_records": len(coverage) if isinstance(coverage, list) else 0,
+        },
+        # Discovery only. Never invoke a desktop or reverse-engineering tool
+        # from a dashboard status request.
+        "tools": {
+            "harness": {"available": True, "mode": "local_control_plane"},
+            "agent_desktop": {"available": bool(shutil.which("agent-desktop")), "mode": "manual_task_only"},
+            "rea": {"available": bool(shutil.which("rea")), "mode": "authorized_analysis_only"},
+        },
+    }
+
+
+class SecondBrainPreviewRequest(BaseModel):
+    title: str
+    content: str
+    doc_type: str = "note"
+
+
+class SecondBrainSaveRequest(BaseModel):
+    preview_id: str
+
+
+def _require_execution_api_key(x_api_key: Optional[str]) -> None:
+    expected_key = os.getenv("HARNESS_API_KEY", "")
+    if not expected_key:
+        raise HTTPException(status_code=503, detail="HARNESS_API_KEY is required to save Second Brain notes")
+    if not x_api_key or not secrets.compare_digest(x_api_key, expected_key):
+        raise HTTPException(status_code=401, detail="Unauthorized: invalid or missing X-API-Key")
+
+
+@app.get("/api/second-brain/status")
+async def get_second_brain_status():
+    from tools.second_brain import vault_status
+
+    return vault_status()
+
+
+@app.post("/api/second-brain/preview")
+async def preview_second_brain_note(req: SecondBrainPreviewRequest):
+    from tools.second_brain import create_preview
+
+    try:
+        preview = create_preview(req.title, req.content, req.doc_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    now = _time.time()
+    stale_previews = [
+        preview_id
+        for preview_id, item in _second_brain_previews.items()
+        if item.get("expires_at", 0) <= now
+    ]
+    for preview_id in stale_previews:
+        _second_brain_previews.pop(preview_id, None)
+    preview["expires_at"] = now + SECOND_BRAIN_PREVIEW_TTL_SECONDS
+    _second_brain_previews[preview["preview_id"]] = preview
+    return preview
+
+
+@app.post("/api/second-brain/save")
+async def save_second_brain_note(
+    req: SecondBrainSaveRequest,
+    x_api_key: Optional[str] = Header(default=None),
+):
+    _require_execution_api_key(x_api_key)
+    preview = _second_brain_previews.pop(req.preview_id, None)
+    if preview is None or preview.get("expires_at", 0) <= _time.time():
+        raise HTTPException(status_code=404, detail="Preview expired or already saved")
+    from tools.second_brain import save_preview
+
+    try:
+        return save_preview(preview)
+    except (FileNotFoundError, FileExistsError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/jarvis", response_class=HTMLResponse)
+async def serve_jarvis():
+    jarvis_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jarvis.html")
+    with open(jarvis_path, encoding="utf-8") as f:
+        return f.read()
+
+
+@app.get("/api/background/jobs")
+async def list_background_jobs(x_api_key: Optional[str] = Header(default=None)):
+    _require_execution_api_key(x_api_key)
+    return {"jobs": await asyncio.to_thread(_list_background_jobs)}
+
+
+@app.post("/api/background/jobs", status_code=202)
+async def create_background_job(req: BackgroundJobRequest, x_api_key: Optional[str] = Header(default=None)):
+    _require_execution_api_key(x_api_key)
+    try:
+        return await asyncio.to_thread(_queue_background_job, req.task)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/background/jobs/{job_id}")
+async def get_background_job(job_id: str, x_api_key: Optional[str] = Header(default=None)):
+    _require_execution_api_key(x_api_key)
+    job = await asyncio.to_thread(_get_background_job, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Background job not found")
+    return job
+
+
+@app.delete("/api/background/jobs/{job_id}")
+async def cancel_background_job(job_id: str, x_api_key: Optional[str] = Header(default=None)):
+    _require_execution_api_key(x_api_key)
+    def cancel() -> dict | None:
+        with _background_db() as conn:
+            row = conn.execute("SELECT state FROM background_jobs WHERE job_id=?", (job_id,)).fetchone()
+            if row is None:
+                return None
+            state = row["state"]
+            if state == "queued":
+                conn.execute(
+                    "UPDATE background_jobs SET state='cancelled', finished_at=? WHERE job_id=?",
+                    (_time.time(), job_id),
+                )
+            elif state == "running":
+                # Do not kill a model call mid-flight; discard its eventual result instead.
+                conn.execute("UPDATE background_jobs SET state='cancelling' WHERE job_id=?", (job_id,))
+        return _get_background_job(job_id)
+
+    job = await asyncio.to_thread(cancel)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Background job not found")
+    return job
+
+
 @app.post("/api/run/stream")
 async def run_stream(req: TaskRequest):
     """SSE endpoint: stream progress events về cho frontend"""
@@ -193,18 +508,6 @@ async def run_stream(req: TaskRequest):
         async def on_progress(event: str, message: str):
             payload = json.dumps({"event": event, "message": message})
             await events.put(f"data: {payload}\n\n")
-
-        def _sanitize_nan(obj):
-            import math
-            if isinstance(obj, float):
-                return None if not math.isfinite(obj) else obj
-            if isinstance(obj, dict):
-                return {k: _sanitize_nan(v) for k, v in obj.items()}
-            if isinstance(obj, (list, tuple)):
-                return [_sanitize_nan(v) for v in obj]
-            if isinstance(obj, set):
-                return [_sanitize_nan(v) for v in obj]
-            return obj
 
         async def run_harness():
             import uuid
@@ -460,7 +763,7 @@ async def api_sandbox_run(
     if expected_key and x_api_key != expected_key:
         raise HTTPException(status_code=401, detail="Unauthorized: invalid or missing X-API-Key")
     import support_tools as st
-    return st.run_in_sandbox(code=req.code, timeout=req.timeout or 5.0)
+    return await asyncio.to_thread(st.run_in_sandbox, code=req.code, timeout=req.timeout or 5.0)
 
 
 @app.post("/api/features/semantic-search")
@@ -955,7 +1258,12 @@ async def api_swarm_proceed(swarm_id: str, body: SwarmProceedBody):
             patch_to_use = body.patch if body.patch is not None else sess["suggested_patch"]
             sess["suggested_patch"] = patch_to_use
 
-            apply_res = st.swarm_step_apply_and_test(sess["target_files"], patch_to_use, sess.get("reproducer_code", ""))
+            apply_res = await asyncio.to_thread(
+                st.swarm_step_apply_and_test,
+                sess["target_files"],
+                patch_to_use,
+                sess.get("reproducer_code", ""),
+            )
             sess["logs"].extend(apply_res["logs"])
 
             final_result["backup_paths"] = apply_res["backup_paths"]
@@ -972,6 +1280,7 @@ async def api_swarm_proceed(swarm_id: str, body: SwarmProceedBody):
                     "logs": sess["logs"]
                 }
             else:
+                st._restore_session_backups(final_result["backup_paths"])
                 sess["state"] = "failed"
                 sess["final_result"] = final_result
                 save_swarm_session(sess)
@@ -1049,11 +1358,14 @@ async def api_swarm_cancel(swarm_id: str):
         raise HTTPException(status_code=409, detail="Cannot cancel: session state changed. Please retry.")
 
     backup_paths = sess["final_result"].get("backup_paths", [])
+    if state in ("pending_review", "pending_apply"):
+        try:
+            st._restore_session_backups(backup_paths)
+        except Exception as exc:
+            cas_swarm_state(swarm_id, f"_locking_{state}", state)
+            raise HTTPException(status_code=500, detail="Could not restore swarm backups; session remains active") from exc
     if not cas_swarm_state(swarm_id, f"_locking_{state}", "cancelled"):
         raise HTTPException(status_code=409, detail="Cannot cancel: session state changed during cancel finalization.")
-
-    if state in ("pending_review", "pending_apply"):
-        st._restore_session_backups(backup_paths)
         
     sess["state"] = "cancelled"
     sess["logs"].append({"role": "coordinator", "message": "Quy trình Swarm bị hủy bỏ bởi người dùng.", "timestamp": time.time()})
